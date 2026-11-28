@@ -1159,7 +1159,7 @@ test("Leave Requests: Parent can submit PENDING leave; Teacher/Admin can approve
   await assertSucceeds(adminDb.collection("leave_requests").doc("leave_01").delete());
 });
 
-test("Exams management: Admin CRUD; Teacher upload/update marks ONLY (no exam CRUD & no delete); Parent read own child only", async () => {
+test("Exams management: Admin full CRUD; Assigned Teacher create/edit exams & upload marks for assigned class ONLY (no delete/cross-class); Parent read own child only", async () => {
   await seedAcademyFixture();
 
   const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: "mra788915@gmail.com", email_verified: true }).firestore();
@@ -1187,21 +1187,80 @@ test("Exams management: Admin CRUD; Teacher upload/update marks ONLY (no exam CR
     updatedAt: now,
   };
 
-  // Teacher & Parent CANNOT create/edit/delete exams
-  await assertFails(teacherDb.collection("exams").doc("exm_teacher_fake").set({ ...validExam, examId: "exm_teacher_fake" }));
+  // Parent CANNOT create exams; Teacher CANNOT create exams for unassigned CLASS_2_ID or with forged adminUid
   await assertFails(parentDb.collection("exams").doc("exm_parent_fake").set({ ...validExam, examId: "exm_parent_fake" }));
+  await assertFails(
+    teacherDb.collection("exams").doc("exm_teacher_unassigned").set({
+      ...validExam,
+      examId: "exm_teacher_unassigned",
+      classId: CLASS_2_ID,
+      className: "Nazra Basic",
+    })
+  );
+  await assertFails(
+    teacherDb.collection("exams").doc("exm_teacher_rogue_uid").set({
+      ...validExam,
+      examId: "exm_teacher_rogue_uid",
+      adminUid: TEACHER_UID,
+    })
+  );
 
   // Admin creates exam & links to directory
   await assertSucceeds(adminDb.collection("exams").doc("exm_final_1").set(validExam));
   await assertSucceeds(adminDb.collection("academies").doc(ACADEMY_ID).update({ examIds: ["exm_final_1"], updatedAt: now }));
 
+  // Assigned Teacher CAN create Test/Mid/Final Exam for CLASS_1_ID and append to academies.examIds
+  const teacherCreatedTest = {
+    ...validExam,
+    examId: "exm_teacher_test_1",
+    title: "Weekly Tajweed Quiz",
+    examType: "TEST",
+    totalMarks: 50,
+    passingMarks: 20,
+    createdByAdminName: "Qari Abdullah (Ustadh)",
+  };
+  await assertSucceeds(teacherDb.collection("exams").doc("exm_teacher_test_1").set(teacherCreatedTest));
+  await assertSucceeds(
+    teacherDb.collection("academies").doc(ACADEMY_ID).update({
+      examIds: ["exm_teacher_test_1", "exm_final_1"],
+      updatedAt: new Date(),
+    })
+  );
+
+  // Teacher CANNOT drop existing examIds or modify bank/payment fields on academy directory
+  await assertFails(
+    teacherDb.collection("academies").doc(ACADEMY_ID).update({
+      examIds: ["exm_teacher_test_1"],
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(
+    teacherDb.collection("academies").doc(ACADEMY_ID).update({
+      easyPaisaNumber: "03999999999",
+      updatedAt: new Date(),
+    })
+  );
+
   // Teacher & Parent CAN read exam
   await assertSucceeds(teacherDb.collection("exams").doc("exm_final_1").get());
   await assertSucceeds(parentDb.collection("exams").doc("exm_final_1").get());
 
-  // Teacher CANNOT update or delete Admin's exam
-  await assertFails(teacherDb.collection("exams").doc("exm_final_1").update({ totalMarks: 200, updatedAt: new Date() }));
+  // Assigned Teacher CAN update exam details in CLASS_1_ID, CANNOT move exam to CLASS_2_ID or delete any exam
+  await assertSucceeds(
+    teacherDb.collection("exams").doc("exm_teacher_test_1").update({
+      title: "Weekly Tajweed & Makharij Test",
+      totalMarks: 60,
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(
+    teacherDb.collection("exams").doc("exm_teacher_test_1").update({
+      classId: CLASS_2_ID,
+      updatedAt: new Date(),
+    })
+  );
   await assertFails(teacherDb.collection("exams").doc("exm_final_1").delete());
+  await assertFails(teacherDb.collection("exams").doc("exm_teacher_test_1").delete());
 
   const validMark = {
     markId: "mark_exm_final_1_std_1",
@@ -1284,8 +1343,657 @@ test("Exams management: Admin CRUD; Teacher upload/update marks ONLY (no exam CR
     })
   );
 
-  // Admin CAN update exam and delete mark & exam
+  // Admin CAN update exam and delete mark & both exams
   await assertSucceeds(adminDb.collection("exams").doc("exm_final_1").update({ title: "Annual Final Hifz Exam (Updated)", updatedAt: new Date() }));
   await assertSucceeds(adminDb.collection("exam_marks").doc("mark_exm_final_1_std_1").delete());
   await assertSucceeds(adminDb.collection("exams").doc("exm_final_1").delete());
+  await assertSucceeds(adminDb.collection("exams").doc("exm_teacher_test_1").delete());
 });
+
+// 20. Real-Time Cross-Portal Notifications (Strict Role, Class & Child Privacy Isolation)
+test("Notifications: Parent leave alert notifies Admin & Teacher; Teacher notifies assigned class only; cross-child & tampering denied", async () => {
+  await seedAcademyFixture();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: "mra788915@gmail.com", email_verified: true }).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const otherParentDb = testEnv.authenticatedContext(OTHER_PARENT_UID).firestore();
+  const now = new Date();
+
+  const parentLeaveNotif = {
+    notificationId: "notif_leave_req_1",
+    academyId: ACADEMY_ID,
+    adminUid: ADMIN_UID,
+    title: "New Leave Request: Muhammad Bilal Farooq",
+    message: "Sick / Medical (2026-11-22 to 2026-11-23)",
+    category: "LEAVE_REQUEST",
+    targetRoles: ["ADMIN", "TEACHER"],
+    targetStudentId: STUDENT_1_ID,
+    targetClassId: CLASS_1_ID,
+    targetTeacherId: "tchr_1",
+    actorRole: "PARENT",
+    actorName: "Farooq Ahmed",
+    actorUid: PARENT_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Linked Parent CAN emit leave request notification for own child -> Admin & Teacher
+  await assertSucceeds(adminDb.collection("notifications").doc("notif_bootstrap_check").get());
+  await assertSucceeds(parentDb.collection("notifications").doc("notif_leave_req_1").set(parentLeaveNotif));
+
+  // Parent CANNOT emit notification for another family's child or forge actorRole
+  await assertFails(
+    parentDb.collection("notifications").doc("notif_forged_child").set({
+      ...parentLeaveNotif,
+      notificationId: "notif_forged_child",
+      targetStudentId: STUDENT_2_ID,
+    })
+  );
+  await assertFails(
+    parentDb.collection("notifications").doc("notif_forged_role").set({
+      ...parentLeaveNotif,
+      notificationId: "notif_forged_role",
+      actorRole: "ADMIN",
+    })
+  );
+
+  // Admin & Assigned Teacher can list and read Leave Notification; Other Parent denied
+  await assertSucceeds(adminDb.collection("notifications").where("adminUid", "==", ADMIN_UID).get());
+  await assertSucceeds(
+    teacherDb.collection("notifications")
+      .where("academyId", "==", ACADEMY_ID)
+      .where("targetClassId", "==", CLASS_1_ID)
+      .where("targetRoles", "array-contains", "TEACHER")
+      .get()
+  );
+  await assertSucceeds(
+    teacherDb.collection("notifications")
+      .where("academyId", "==", ACADEMY_ID)
+      .where("targetTeacherId", "==", "tchr_1")
+      .where("targetRoles", "array-contains", "TEACHER")
+      .get()
+  );
+  await assertFails(otherParentDb.collection("notifications").doc("notif_leave_req_1").get());
+
+  // Teacher marks attendance / daily log -> notifies Admin & Parent for assigned CLASS_1_ID
+  const teacherAttendanceNotif = {
+    notificationId: "notif_att_std_1",
+    academyId: ACADEMY_ID,
+    adminUid: ADMIN_UID,
+    title: "Attendance Marked: PRESENT",
+    message: "Muhammad Bilal Farooq marked PRESENT for 2026-11-22",
+    category: "ATTENDANCE",
+    targetRoles: ["ADMIN", "PARENT"],
+    targetStudentId: STUDENT_1_ID,
+    targetClassId: CLASS_1_ID,
+    targetTeacherId: "tchr_1",
+    actorRole: "TEACHER",
+    actorName: "Qari Abdullah",
+    actorUid: TEACHER_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(teacherDb.collection("notifications").doc("notif_att_std_1").set(teacherAttendanceNotif));
+
+  // Teacher CANNOT emit notification for unassigned class CLASS_2_ID
+  await assertFails(
+    teacherDb.collection("notifications").doc("notif_unassigned_cls").set({
+      ...teacherAttendanceNotif,
+      notificationId: "notif_unassigned_cls",
+      targetClassId: CLASS_2_ID,
+      targetStudentId: STUDENT_2_ID,
+    })
+  );
+
+  // Linked Parent CAN list own child notifications & Academy broadcasts; Other Parent CANNOT list STUDENT_1_ID notifications
+  await assertSucceeds(
+    parentDb.collection("notifications")
+      .where("academyId", "==", ACADEMY_ID)
+      .where("targetStudentId", "==", STUDENT_1_ID)
+      .where("targetRoles", "array-contains", "PARENT")
+      .get()
+  );
+  await assertSucceeds(
+    parentDb.collection("notifications")
+      .where("academyId", "==", ACADEMY_ID)
+      .where("targetClassId", "==", "")
+      .where("targetTeacherId", "==", "")
+      .where("targetStudentId", "==", "")
+      .where("targetRoles", "array-contains", "PARENT")
+      .get()
+  );
+  await assertFails(
+    otherParentDb.collection("notifications")
+      .where("academyId", "==", ACADEMY_ID)
+      .where("targetStudentId", "==", STUDENT_1_ID)
+      .where("targetRoles", "array-contains", "PARENT")
+      .get()
+  );
+
+  // Notifications are immutable (no update) and cannot be deleted by Teacher or Parent
+  await assertFails(
+    teacherDb.collection("notifications").doc("notif_att_std_1").update({ title: "Tampered" })
+  );
+  await assertFails(teacherDb.collection("notifications").doc("notif_att_std_1").delete());
+  await assertFails(parentDb.collection("notifications").doc("notif_leave_req_1").delete());
+
+  // Admin can post academy-wide broadcast and clean up notifications
+  await assertSucceeds(
+    adminDb.collection("notifications").doc("notif_broadcast_1").set({
+      notificationId: "notif_broadcast_1",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      title: "Academy Holiday Notice",
+      message: "Friday Jummah special program at 10 AM.",
+      category: "ANNOUNCEMENT",
+      targetRoles: ["ADMIN", "TEACHER", "PARENT"],
+      targetStudentId: "",
+      targetClassId: "",
+      targetTeacherId: "",
+      actorRole: "ADMIN",
+      actorName: "Nazim-e-Aala",
+      actorUid: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(adminDb.collection("notifications").doc("notif_leave_req_1").delete());
+  await assertSucceeds(adminDb.collection("notifications").doc("notif_att_std_1").delete());
+  await assertSucceeds(adminDb.collection("notifications").doc("notif_broadcast_1").delete());
+});
+
+// 21. Single-Field Notification Scopes (Zero Composite Index Push Sync)
+test("Notifications recipientScopes: single-field broadcast queries succeed and forged scopes are denied", async () => {
+  await seedAcademyFixture();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: "mra788915@gmail.com", email_verified: true }).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const otherParentDb = testEnv.authenticatedContext(OTHER_PARENT_UID).firestore();
+  const now = new Date();
+
+  const validBroadcast = {
+    notificationId: "notif_scope_broadcast",
+    academyId: ACADEMY_ID,
+    adminUid: ADMIN_UID,
+    title: "Notice: Academy Ramzan Schedule",
+    message: "Morning Halaqah starts at 7:30 AM.",
+    category: "ANNOUNCEMENT",
+    targetRoles: ["ADMIN", "TEACHER", "PARENT"],
+    targetStudentId: "",
+    targetClassId: "",
+    targetTeacherId: "",
+    recipientScopes: [
+      `${ACADEMY_ID}_ADMIN`,
+      `${ACADEMY_ID}_BROADCAST_TEACHER`,
+      `${ACADEMY_ID}_BROADCAST_PARENT`,
+    ],
+    actorRole: "ADMIN",
+    actorName: "Nazim-e-Aala",
+    actorUid: ADMIN_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await assertSucceeds(adminDb.collection("notifications").doc("notif_scope_broadcast").set(validBroadcast));
+
+  // Teacher & Parent can run single-field array-contains queries (zero composite index required)
+  await assertSucceeds(
+    teacherDb.collection("notifications")
+      .where("recipientScopes", "array-contains", `${ACADEMY_ID}_BROADCAST_TEACHER`)
+      .get()
+  );
+  await assertSucceeds(
+    parentDb.collection("notifications")
+      .where("recipientScopes", "array-contains", `${ACADEMY_ID}_BROADCAST_PARENT`)
+      .get()
+  );
+  await assertSucceeds(
+    otherParentDb.collection("notifications")
+      .where("recipientScopes", "array-contains", `${ACADEMY_ID}_BROADCAST_PARENT`)
+      .get()
+  );
+
+  // Forged broadcast scope on a student-targeted notification MUST fail
+  await assertFails(
+    adminDb.collection("notifications").doc("notif_forged_scope").set({
+      ...validBroadcast,
+      notificationId: "notif_forged_scope",
+      targetStudentId: STUDENT_1_ID,
+      recipientScopes: [`${ACADEMY_ID}_BROADCAST_PARENT`],
+    })
+  );
+
+  // Clean up
+  await assertSucceeds(adminDb.collection("notifications").doc("notif_scope_broadcast").delete());
+});
+
+// 22. Online Classes (Role & Class-Scoped CRUD + Parent Join Access)
+test("Online Classes: Admin & Assigned Teacher manage own class sessions; Enrolled Parent reads; Unassigned Teacher & Other Parent denied", async () => {
+  await seedAcademyFixture();
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("classes").doc(CLASS_2_ID).set({
+      classId: CLASS_2_ID,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      name: "Hifz Halaqah 2",
+      section: "Evening",
+      roomNumber: "Room B",
+      capacity: 15,
+      assignedTeacherId: "tchr_2",
+      assignedTeacherName: "Hafiz Usman",
+      scheduleInfo: "Mon-Sat",
+      isActive: true,
+      studentIds: [STUDENT_2_ID],
+      createdAt: new Date("2026-10-01T08:00:00Z"),
+      updatedAt: new Date("2026-10-01T08:00:00Z"),
+    });
+  });
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: "mra788915@gmail.com", email_verified: true }).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const otherParentDb = testEnv.authenticatedContext(OTHER_PARENT_UID).firestore();
+  const now = new Date();
+
+  const teacherSession = {
+    sessionId: "oc_teacher_live_1",
+    academyId: ACADEMY_ID,
+    adminUid: ADMIN_UID,
+    title: "Live Morning Hifz Revision",
+    classId: CLASS_1_ID,
+    className: "Hifz Halaqah 1",
+    teacherId: "tchr_1",
+    teacherName: "Qari Abdullah",
+    platform: "GOOGLE_MEET",
+    meetingLink: "https://meet.google.com/hqa-live-one",
+    meetingCode: "hqa-live-one",
+    scheduledDate: "2026-11-23",
+    startTime: "08:00 AM",
+    endTime: "09:15 AM",
+    topicDescription: "Sabaq & Sabqi hearing",
+    status: "SCHEDULED",
+    createdByRole: "TEACHER",
+    createdByName: "Qari Abdullah",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Assigned Teacher CAN create online class for assigned CLASS_1_ID
+  await assertSucceeds(teacherDb.collection("online_classes").doc("oc_teacher_live_1").set(teacherSession));
+
+  // Teacher CANNOT create online class for unassigned CLASS_2_ID
+  await assertFails(
+    teacherDb.collection("online_classes").doc("oc_unassigned_2").set({
+      ...teacherSession,
+      sessionId: "oc_unassigned_2",
+      classId: CLASS_2_ID,
+    })
+  );
+
+  // Assigned Teacher CAN update status to LIVE_NOW for own class
+  await assertSucceeds(
+    teacherDb.collection("online_classes").doc("oc_teacher_live_1").update({
+      status: "LIVE_NOW",
+      updatedAt: new Date(),
+    })
+  );
+
+  // Teacher CANNOT tamper immutable classId or adminUid
+  await assertFails(
+    teacherDb.collection("online_classes").doc("oc_teacher_live_1").update({
+      classId: CLASS_2_ID,
+      updatedAt: new Date(),
+    })
+  );
+
+  // Enrolled Parent CAN read & list CLASS_1_ID online classes, CANNOT edit or delete
+  await assertSucceeds(parentDb.collection("online_classes").doc("oc_teacher_live_1").get());
+  await assertSucceeds(parentDb.collection("online_classes").where("classId", "==", CLASS_1_ID).get());
+  await assertFails(
+    parentDb.collection("online_classes").doc("oc_teacher_live_1").update({
+      status: "CANCELLED",
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(parentDb.collection("online_classes").doc("oc_teacher_live_1").delete());
+
+  // Other Parent (enrolled only in CLASS_2_ID) CANNOT read or list CLASS_1_ID online classes
+  await assertFails(otherParentDb.collection("online_classes").doc("oc_teacher_live_1").get());
+  await assertFails(otherParentDb.collection("online_classes").where("classId", "==", CLASS_1_ID).get());
+
+  // Admin CAN create for CLASS_2_ID and delete sessions
+  await assertSucceeds(
+    adminDb.collection("online_classes").doc("oc_admin_cls2").set({
+      ...teacherSession,
+      sessionId: "oc_admin_cls2",
+      classId: CLASS_2_ID,
+      className: "Hifz Halaqah 2",
+      createdByRole: "ADMIN",
+      createdByName: "Nazim-e-Aala",
+    })
+  );
+  await assertSucceeds(adminDb.collection("online_classes").doc("oc_admin_cls2").get());
+  await assertSucceeds(teacherDb.collection("online_classes").doc("oc_teacher_live_1").delete());
+  await assertSucceeds(adminDb.collection("online_classes").doc("oc_admin_cls2").delete());
+});
+
+// 23. In-App Live Classroom (HQA Live Room): Room State, Participants, Chat, Whiteboard & WebRTC Signals
+test("In-App Live Classroom: class members collaborate securely; Host controls board/state; Cross-class users denied", async () => {
+  await seedAcademyFixture();
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("classes").doc(CLASS_2_ID).set({
+      classId: CLASS_2_ID,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      name: "Hifz Halaqah 2",
+      section: "Evening",
+      roomNumber: "Room B",
+      capacity: 15,
+      assignedTeacherId: "tchr_2",
+      assignedTeacherName: "Hafiz Usman",
+      scheduleInfo: "Mon-Sat",
+      isActive: true,
+      studentIds: [STUDENT_2_ID],
+      createdAt: new Date("2026-10-01T08:00:00Z"),
+      updatedAt: new Date("2026-10-01T08:00:00Z"),
+    });
+  });
+
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const otherParentDb = testEnv.authenticatedContext(OTHER_PARENT_UID).firestore();
+  const now = new Date();
+  const sessionId = "oc_inapp_hifz_1";
+
+  // Teacher creates IN_APP_LIVE session for CLASS_1_ID
+  await assertSucceeds(
+    teacherDb.collection("online_classes").doc(sessionId).set({
+      sessionId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      title: "HQA Live Hifz Circle",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      teacherId: "tchr_1",
+      teacherName: "Qari Abdullah",
+      platform: "IN_APP_LIVE",
+      meetingLink: `https://live.hafizquranacademy.edu/room/${sessionId}`,
+      meetingCode: "HQA-HIFZ01",
+      scheduledDate: "2026-11-26",
+      startTime: "04:00 PM",
+      endTime: "05:00 PM",
+      topicDescription: "Built-in live video Halaqah",
+      status: "LIVE_NOW",
+      createdByRole: "TEACHER",
+      createdByName: "Qari Abdullah",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Teacher (Host) sets Room State (Sabaq Spotlight); Enrolled Parent CANNOT overwrite Room State
+  const roomRef = (db) => db.collection("online_classes").doc(sessionId).collection("room_state").doc("current");
+  await assertSucceeds(
+    roomRef(teacherDb).set({
+      sessionId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      classId: CLASS_1_ID,
+      sabaqTitle: "Surah Maryam • Ayat 1-15",
+      sabaqFocusText: "Focus on Madd-e-Mutassil and Tafkheem.",
+      recitationMode: "SABAQ",
+      activeSpeakerUid: TEACHER_UID,
+      activeSpeakerName: "Qari Abdullah",
+      teacherMuteEpoch: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    roomRef(parentDb).update({
+      sabaqTitle: "Hijacked",
+      updatedAt: new Date(),
+    })
+  );
+  await assertSucceeds(roomRef(parentDb).get());
+  await assertFails(roomRef(otherParentDb).get());
+
+  // Teacher and Enrolled Parent join Participants; Parent CANNOT spoof another UID or cross-class join
+  await assertSucceeds(
+    teacherDb.collection("online_classes").doc(sessionId).collection("participants").doc(TEACHER_UID).set({
+      participantUid: TEACHER_UID,
+      sessionId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      classId: CLASS_1_ID,
+      displayName: "Qari Abdullah",
+      role: "TEACHER",
+      linkedStudentIds: [],
+      isMicOn: true,
+      isCamOn: true,
+      isHandRaised: false,
+      isPresentInRoom: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    parentDb.collection("online_classes").doc(sessionId).collection("participants").doc(PARENT_UID).set({
+      participantUid: PARENT_UID,
+      sessionId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      classId: CLASS_1_ID,
+      displayName: "Farooq Ahmed",
+      role: "PARENT",
+      linkedStudentIds: [STUDENT_1_ID],
+      isMicOn: false,
+      isCamOn: true,
+      isHandRaised: true,
+      isPresentInRoom: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    otherParentDb.collection("online_classes").doc(sessionId).collection("participants").doc(OTHER_PARENT_UID).set({
+      participantUid: OTHER_PARENT_UID,
+      sessionId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      classId: CLASS_1_ID,
+      displayName: "Asadullah Khan",
+      role: "PARENT",
+      linkedStudentIds: [STUDENT_2_ID],
+      isMicOn: false,
+      isCamOn: false,
+      isHandRaised: false,
+      isPresentInRoom: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    parentDb.collection("online_classes").doc(sessionId).collection("participants").where("classId", "==", CLASS_1_ID).get()
+  );
+
+  // Live Chat Messages: Enrolled Parent & Teacher can post; Other Parent denied
+  await assertSucceeds(
+    parentDb.collection("online_classes").doc(sessionId).collection("messages").doc("msg_1").set({
+      msgId: "msg_1",
+      sessionId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      classId: CLASS_1_ID,
+      senderUid: PARENT_UID,
+      senderName: "Farooq Ahmed",
+      senderRole: "PARENT",
+      messageText: "Assalamu Alaikum Ustadh ji, Bilal is ready.",
+      messageType: "CHAT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    otherParentDb.collection("online_classes").doc(sessionId).collection("messages").doc("msg_bad").set({
+      msgId: "msg_bad",
+      sessionId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      classId: CLASS_1_ID,
+      senderUid: OTHER_PARENT_UID,
+      senderName: "Intruder",
+      senderRole: "PARENT",
+      messageText: "Hello",
+      messageType: "CHAT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Whiteboard Chalkboard: Teacher draws stroke; Parent can read/list but CANNOT draw
+  await assertSucceeds(
+    teacherDb.collection("online_classes").doc(sessionId).collection("whiteboard").doc("stk_1").set({
+      strokeId: "stk_1",
+      sessionId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      classId: CLASS_1_ID,
+      authorUid: TEACHER_UID,
+      colorHex: "#FDE68A",
+      strokeWidth: 6,
+      points: "0.10,0.20;0.40,0.50;0.75,0.65",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    parentDb.collection("online_classes").doc(sessionId).collection("whiteboard").where("classId", "==", CLASS_1_ID).get()
+  );
+  await assertFails(
+    parentDb.collection("online_classes").doc(sessionId).collection("whiteboard").doc("stk_parent").set({
+      strokeId: "stk_parent",
+      sessionId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      classId: CLASS_1_ID,
+      authorUid: PARENT_UID,
+      colorHex: "#FFFFFF",
+      strokeWidth: 4,
+      points: "0.1,0.1;0.9,0.9",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // WebRTC Signals: Teacher sends OFFER to Parent; Parent queries own `toUid`; Other Parent denied
+  await assertSucceeds(
+    teacherDb.collection("online_classes").doc(sessionId).collection("signals").doc("sig_1").set({
+      signalId: "sig_1",
+      sessionId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      classId: CLASS_1_ID,
+      fromUid: TEACHER_UID,
+      toUid: PARENT_UID,
+      signalType: "OFFER",
+      sdp: "v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n",
+      sdpMid: "",
+      sdpMLineIndex: -1,
+      candidate: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    parentDb.collection("online_classes").doc(sessionId).collection("signals").where("toUid", "==", PARENT_UID).get()
+  );
+  await assertFails(
+    otherParentDb.collection("online_classes").doc(sessionId).collection("signals").doc("sig_1").get()
+  );
+  await assertFails(
+    otherParentDb.collection("online_classes").doc(sessionId).collection("signals").where("toUid", "==", PARENT_UID).get()
+  );
+
+  // Clean up
+  await assertSucceeds(teacherDb.collection("online_classes").doc(sessionId).collection("signals").doc("sig_1").delete());
+  await assertSucceeds(teacherDb.collection("online_classes").doc(sessionId).collection("whiteboard").doc("stk_1").delete());
+  await assertSucceeds(teacherDb.collection("online_classes").doc(sessionId).collection("messages").doc("msg_1").delete());
+  await assertSucceeds(parentDb.collection("online_classes").doc(sessionId).collection("participants").doc(PARENT_UID).delete());
+  await assertSucceeds(teacherDb.collection("online_classes").doc(sessionId).collection("participants").doc(TEACHER_UID).delete());
+  await assertSucceeds(roomRef(teacherDb).delete());
+  await assertSucceeds(teacherDb.collection("online_classes").doc(sessionId).delete());
+});
+
+// 24. Academy Holidays (Admin full CRUD; Enrolled Teachers & Parents read/list within Academy; Non-Admin writes & Outsiders denied)
+test("Academy Holidays: Admin CRUD allowed; Enrolled Teacher & Parent read; Non-Admin write & Outsider denied", async () => {
+  await seedAcademyFixture();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext("outsider_uid_999").firestore();
+  const now = new Date();
+  const holidayId = "hol_eid_milad_1";
+
+  // Admin creates Academy Holiday
+  await assertSucceeds(
+    adminDb.collection("holidays").doc(holidayId).set({
+      holidayId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      date: "2026-12-05",
+      title: "Annual Seerat Conference Break",
+      reason: "Academy closed for annual Seerat-un-Nabi conference and Tarbiyah gathering.",
+      holidayType: "ISLAMIC_FESTIVAL",
+      createdByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Teacher & Parent can get and list within academy
+  await assertSucceeds(teacherDb.collection("holidays").doc(holidayId).get());
+  await assertSucceeds(teacherDb.collection("holidays").where("academyId", "==", ACADEMY_ID).get());
+  await assertSucceeds(parentDb.collection("holidays").doc(holidayId).get());
+  await assertSucceeds(parentDb.collection("holidays").where("academyId", "==", ACADEMY_ID).get());
+
+  // Outsider denied read/list
+  await assertFails(outsiderDb.collection("holidays").doc(holidayId).get());
+  await assertFails(outsiderDb.collection("holidays").where("academyId", "==", ACADEMY_ID).get());
+
+  // Teacher & Parent cannot create, update, or delete holidays
+  await assertFails(
+    teacherDb.collection("holidays").doc("hol_teacher_bad").set({
+      holidayId: "hol_teacher_bad",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      date: "2026-12-06",
+      title: "Fake Break",
+      reason: "Unauthorized teacher break",
+      holidayType: "ACADEMY_BREAK",
+      createdByName: "Teacher",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    parentDb.collection("holidays").doc(holidayId).update({
+      reason: "Modified by parent",
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(parentDb.collection("holidays").doc(holidayId).delete());
+
+  // Admin updates and deletes holiday
+  await assertSucceeds(
+    adminDb.collection("holidays").doc(holidayId).update({
+      reason: "Updated: Academy closed for full day Seerat program.",
+      updatedAt: new Date(),
+    })
+  );
+  await assertSucceeds(adminDb.collection("holidays").doc(holidayId).delete());
+});
+
+
+

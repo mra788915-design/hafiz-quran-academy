@@ -9,6 +9,8 @@ import com.example.data.remote.FirestoreCloudMappers.getStringList
 import com.example.data.remote.FirestoreCloudMappers.sanitizeId
 import com.example.data.remote.FirestoreCloudMappers.toAcademyClass
 import com.example.data.remote.FirestoreCloudMappers.toAcademyExam
+import com.example.data.remote.FirestoreCloudMappers.toAcademyHoliday
+import com.example.data.remote.FirestoreCloudMappers.toAcademyNotification
 import com.example.data.remote.FirestoreCloudMappers.toAnnouncement
 import com.example.data.remote.FirestoreCloudMappers.toAttendanceRecord
 import com.example.data.remote.FirestoreCloudMappers.toCloudUserProfile
@@ -19,6 +21,7 @@ import com.example.data.remote.FirestoreCloudMappers.toFsRecord
 import com.example.data.remote.FirestoreCloudMappers.toLeaveRequest
 import com.example.data.remote.FirestoreCloudMappers.toMadniQaidaLogRecord
 import com.example.data.remote.FirestoreCloudMappers.toNamazLogRecord
+import com.example.data.remote.FirestoreCloudMappers.toOnlineClassSession
 import com.example.data.remote.FirestoreCloudMappers.toQuranProgressRecord
 import com.example.data.remote.FirestoreCloudMappers.toStudent
 import com.example.data.remote.FirestoreCloudMappers.toTeacher
@@ -28,8 +31,10 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
@@ -461,12 +466,18 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 cleanup.clearAllChallans()
                 cleanup.clearAllPayments()
                 cleanup.clearAllFsRecords()
+                cleanup.clearAllNotifications()
+                cleanup.clearAllOnlineClasses()
+                cleanup.clearAllHolidays()
                 localDb.userDao().clearAllUsers()
                 syncTeacherRealtime(profile, localDb)
             }
             UserRole.PARENT -> {
                 cleanup.clearAllTeachers()
                 cleanup.clearAllFsRecords()
+                cleanup.clearAllNotifications()
+                cleanup.clearAllOnlineClasses()
+                cleanup.clearAllHolidays()
                 localDb.userDao().clearAllUsers()
                 syncParentRealtime(profile, localDb)
             }
@@ -615,11 +626,58 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                     if (items.isNotEmpty()) localDb.userDao().insertUsers(items)
                 }
         }
+        launch {
+            db.collection("notifications").whereEqualTo("adminUid", adminUid).snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "notifications") }
+                .collectLatest { qs ->
+                    val readIds = localDb.notificationDao().getAllNotifications()
+                        .filter { it.isRead }
+                        .map { it.id }
+                        .toSet()
+                    val items = qs.documents.mapNotNull { it.toAcademyNotification() }
+                        .map { if (it.id in readIds) it.copy(isRead = true) else it }
+                    cleanup.clearAllNotifications()
+                    if (items.isNotEmpty()) localDb.notificationDao().insertNotifications(items)
+                }
+        }
+        launch {
+            db.collection("online_classes").whereEqualTo("adminUid", adminUid).snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "online_classes") }
+                .collectLatest { qs ->
+                    val items = qs.documents.mapNotNull { it.toOnlineClassSession() }
+                    cleanup.clearAllOnlineClasses()
+                    if (items.isNotEmpty()) localDb.onlineClassDao().insertOnlineClasses(items)
+                }
+        }
+        launch {
+            db.collection("holidays").whereEqualTo("academyId", ACADEMY_ID).snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "holidays") }
+                .collectLatest { qs ->
+                    val items = qs.documents.mapNotNull { it.toAcademyHoliday() }
+                    cleanup.clearAllHolidays()
+                    if (items.isNotEmpty()) localDb.holidayDao().insertHolidays(items)
+                }
+        }
+    }
+
+    private suspend fun upsertNotificationsPreservingRead(
+        localDb: AcademyDatabase,
+        incoming: List<AcademyNotification>
+    ) {
+        if (incoming.isEmpty()) return
+        val readIds = localDb.notificationDao().getAllNotifications()
+            .filter { it.isRead }
+            .map { it.id }
+            .toSet()
+        val merged = incoming.map { if (it.id in readIds) it.copy(isRead = true) else it }
+        localDb.notificationDao().insertNotifications(merged)
     }
 
     private suspend fun syncTeacherRealtime(profile: CloudUserProfile, localDb: AcademyDatabase) = coroutineScope {
         val cleanup = localDb.syncCleanupDao()
         val observedClassListeners = mutableSetOf<String>()
+        val observedNotifClassListeners = mutableSetOf<String>()
+        val observedOnlineClassListeners = mutableSetOf<String>()
 
         suspend fun refreshTeacherPortalData() {
             val teacherDoc = if (profile.teacherId.isNotBlank()) {
@@ -714,6 +772,34 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                             }
                     }
                 }
+                if (observedNotifClassListeners.add(cid)) {
+                    this@coroutineScope.launch {
+                        db.collection("notifications")
+                            .whereEqualTo("targetClassId", cid)
+                            .snapshots()
+                            .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "notifications") }
+                            .collectLatest { qs ->
+                                val filtered = qs.documents.mapNotNull { it.toAcademyNotification() }
+                                    .filter { n -> "TEACHER" in n.targetRoles.split(",") }
+                                upsertNotificationsPreservingRead(localDb, filtered)
+                            }
+                    }
+                }
+                if (observedOnlineClassListeners.add(cid)) {
+                    this@coroutineScope.launch {
+                        db.collection("online_classes")
+                            .whereEqualTo("classId", cid)
+                            .snapshots()
+                            .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "online_classes") }
+                            .collectLatest { qs ->
+                                val items = qs.documents.mapNotNull { it.toOnlineClassSession() }
+                                localDb.onlineClassDao().deleteOnlineClassesByClassId(cid)
+                                if (items.isNotEmpty()) {
+                                    localDb.onlineClassDao().insertOnlineClasses(items)
+                                }
+                            }
+                    }
+                }
             }
         }
 
@@ -725,6 +811,40 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                         refreshTeacherPortalData()
                     }
             }
+            launch {
+                db.collection("notifications")
+                    .whereEqualTo("targetTeacherId", profile.teacherId)
+                    .snapshots()
+                    .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "notifications") }
+                    .collectLatest { qs ->
+                        val filtered = qs.documents.mapNotNull { it.toAcademyNotification() }
+                            .filter { n -> "TEACHER" in n.targetRoles.split(",") }
+                        upsertNotificationsPreservingRead(localDb, filtered)
+                    }
+            }
+        }
+
+        // Academy-wide Teacher broadcast notifications (single-field array-contains, zero composite index needed)
+        launch {
+            db.collection("notifications")
+                .whereArrayContains("recipientScopes", "${ACADEMY_ID}_BROADCAST_TEACHER")
+                .snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "notifications") }
+                .collectLatest { qs ->
+                    val filtered = qs.documents.mapNotNull { it.toAcademyNotification() }
+                        .filter { n -> "TEACHER" in n.targetRoles.split(",") }
+                    upsertNotificationsPreservingRead(localDb, filtered)
+                }
+        }
+
+        launch {
+            db.collection("holidays").whereEqualTo("academyId", ACADEMY_ID).snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "holidays") }
+                .collectLatest { qs ->
+                    val items = qs.documents.mapNotNull { it.toAcademyHoliday() }
+                    cleanup.clearAllHolidays()
+                    if (items.isNotEmpty()) localDb.holidayDao().insertHolidays(items)
+                }
         }
 
         launch {
@@ -750,6 +870,34 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                         .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.GET, "classes/$cleanCid") }
                         .collectLatest {
                             refreshTeacherPortalData()
+                        }
+                }
+            }
+            if (observedNotifClassListeners.add(cleanCid)) {
+                launch {
+                    db.collection("notifications")
+                        .whereEqualTo("targetClassId", cleanCid)
+                        .snapshots()
+                        .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "notifications") }
+                        .collectLatest { qs ->
+                            val filtered = qs.documents.mapNotNull { it.toAcademyNotification() }
+                                .filter { n -> "TEACHER" in n.targetRoles.split(",") }
+                            upsertNotificationsPreservingRead(localDb, filtered)
+                        }
+                }
+            }
+            if (observedOnlineClassListeners.add(cleanCid)) {
+                launch {
+                    db.collection("online_classes")
+                        .whereEqualTo("classId", cleanCid)
+                        .snapshots()
+                        .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "online_classes") }
+                        .collectLatest { qs ->
+                            val items = qs.documents.mapNotNull { it.toOnlineClassSession() }
+                            localDb.onlineClassDao().deleteOnlineClassesByClassId(cleanCid)
+                            if (items.isNotEmpty()) {
+                                localDb.onlineClassDao().insertOnlineClasses(items)
+                            }
                         }
                 }
             }
@@ -841,6 +989,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
 
     private suspend fun syncParentRealtime(profile: CloudUserProfile, localDb: AcademyDatabase) = coroutineScope {
         val cleanup = localDb.syncCleanupDao()
+        val observedParentOnlineClassListeners = mutableSetOf<String>()
 
         launch {
             db.collection("academies").document(ACADEMY_ID).snapshots()
@@ -855,6 +1004,32 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 }
         }
 
+        // Academy-wide Parent broadcast notifications (single-field array-contains, zero composite index needed)
+        launch {
+            db.collection("notifications")
+                .whereArrayContains("recipientScopes", "${ACADEMY_ID}_BROADCAST_PARENT")
+                .snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "notifications") }
+                .collectLatest { qs ->
+                    val filtered = qs.documents.mapNotNull { it.toAcademyNotification() }
+                        .filter { n -> "PARENT" in n.targetRoles.split(",") }
+                    upsertNotificationsPreservingRead(localDb, filtered)
+                }
+        }
+
+        // Academy-wide Holidays (visible to all enrolled Parents even before student listeners settle)
+        launch {
+            db.collection("holidays")
+                .whereEqualTo("academyId", ACADEMY_ID)
+                .snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "holidays") }
+                .collectLatest { qs ->
+                    val items = qs.documents.mapNotNull { it.toAcademyHoliday() }
+                    cleanup.clearAllHolidays()
+                    if (items.isNotEmpty()) localDb.holidayDao().insertHolidays(items)
+                }
+        }
+
         if (profile.linkedStudentIds.isEmpty()) {
             cleanup.clearAllStudents()
             cleanup.clearAllChallans()
@@ -866,6 +1041,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             cleanup.clearAllLeaveRequests()
             cleanup.clearAllExams()
             cleanup.clearAllExamMarks()
+            cleanup.clearAllOnlineClasses()
             return@coroutineScope
         }
 
@@ -880,18 +1056,53 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 }
         }
 
+        fun ensureParentOnlineClassListeners(classIds: List<String>) {
+            for (rawCid in classIds) {
+                val cid = sanitizeId(rawCid)
+                if (cid.isBlank() || cid == "unassigned_class") continue
+                if (observedParentOnlineClassListeners.add(cid)) {
+                    this@coroutineScope.launch {
+                        db.collection("online_classes")
+                            .whereEqualTo("classId", cid)
+                            .snapshots()
+                            .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "online_classes") }
+                            .collectLatest { qs ->
+                                val items = qs.documents.mapNotNull { it.toOnlineClassSession() }
+                                localDb.onlineClassDao().deleteOnlineClassesByClassId(cid)
+                                if (items.isNotEmpty()) {
+                                    localDb.onlineClassDao().insertOnlineClasses(items)
+                                }
+                            }
+                    }
+                }
+            }
+        }
+
         for (studentId in profile.linkedStudentIds) {
+            val cleanSid = sanitizeId(studentId)
             launch {
-                db.collection("students").document(studentId).snapshots()
-                    .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.GET, "students/$studentId") }
+                db.collection("students").document(cleanSid).snapshots()
+                    .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.GET, "students/$cleanSid") }
                     .collectLatest {
-                        refreshParentChildren(profile.linkedStudentIds, localDb)
+                        val classIds = refreshParentChildren(profile.linkedStudentIds, localDb)
+                        ensureParentOnlineClassListeners(classIds)
+                    }
+            }
+            launch {
+                db.collection("notifications")
+                    .whereEqualTo("targetStudentId", cleanSid)
+                    .snapshots()
+                    .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "notifications") }
+                    .collectLatest { qs ->
+                        val filtered = qs.documents.mapNotNull { it.toAcademyNotification() }
+                            .filter { n -> "PARENT" in n.targetRoles.split(",") }
+                        upsertNotificationsPreservingRead(localDb, filtered)
                     }
             }
         }
     }
 
-    private suspend fun refreshParentChildren(linkedStudentIds: List<String>, localDb: AcademyDatabase) {
+    private suspend fun refreshParentChildren(linkedStudentIds: List<String>, localDb: AcademyDatabase): List<String> {
         val cleanup = localDb.syncCleanupDao()
         val studentSnaps = linkedStudentIds.mapNotNull { sid ->
             runCatching { db.collection("students").document(sid).get().await() }.getOrNull()?.takeIf { it.exists() }
@@ -916,6 +1127,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         if (childExams.isNotEmpty()) localDb.examDao().insertExams(childExams)
 
         syncStudentIndexedRecords(studentSnaps, includeBilling = true, localDb = localDb)
+        return classIds
     }
 
     private suspend fun syncStudentIndexedRecords(
@@ -1867,6 +2079,35 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun upsertHolidayCloud(holiday: AcademyHoliday, adminUid: String) {
+        val hid = sanitizeId(holiday.id)
+        val ref = db.collection("holidays").document(hid)
+        try {
+            val existing = runCatching { ref.get().await() }.getOrNull()
+            val createdAt = existing?.takeIf { it.exists() }
+                ?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ref.set(FirestoreCloudMappers.buildHolidayPayload(holiday.copy(id = hid), adminUid, createdAt)).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+            throw e
+        }
+    }
+
+    suspend fun deleteHolidayCloud(holidayId: String) {
+        val hid = sanitizeId(holidayId)
+        val ref = db.collection("holidays").document(hid)
+        try {
+            ref.delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, ref.path)
+            throw e
+        }
+    }
+
     suspend fun upsertExamCloud(exam: AcademyExam, adminUid: String) {
         val exId = sanitizeId(exam.id)
         val ref = db.collection("exams").document(exId)
@@ -2039,5 +2280,485 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         if (!snap.exists()) return
         val updated = snap.getStringList(field).filter { it != id }
         ref.update(mapOf(field to updated, "updatedAt" to FieldValue.serverTimestamp())).await()
+    }
+
+    suspend fun publishNotificationCloud(notification: AcademyNotification, callerUid: String) {
+        val nid = sanitizeId(notification.id)
+        val ref = db.collection("notifications").document(nid)
+        try {
+            val adminUid = resolveAcademyAdminUid(callerUid)
+            val payload = FirestoreCloudMappers.buildNotificationPayload(
+                n = notification.copy(id = nid),
+                adminUid = adminUid,
+                actorUid = callerUid
+            )
+            ref.set(payload).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+        }
+    }
+
+    suspend fun upsertOnlineClassCloud(
+        session: OnlineClassSession,
+        callerUid: String,
+        actorRole: UserRole
+    ) {
+        val sid = sanitizeId(session.id)
+        val cid = sanitizeId(session.classId)
+        val ref = db.collection("online_classes").document(sid)
+        try {
+            val adminUid = resolveAcademyAdminUid(callerUid)
+            val existing = runCatching { ref.get().await() }.getOrNull()
+            if (existing != null && existing.exists()) {
+                if (actorRole == UserRole.TEACHER) {
+                    val fallbackLink = if (session.platform == OnlineClassPlatform.IN_APP_LIVE) {
+                        "https://live.hafizquranacademy.edu/room/$sid"
+                    } else {
+                        "https://meet.google.com/"
+                    }
+                    ref.update(
+                        mapOf(
+                            "title" to session.title.trim().take(150).let { if (it.length < 2) "Online Halaqah" else it },
+                            "teacherId" to session.teacherId.trim().take(128),
+                            "teacherName" to session.teacherName.trim().take(120),
+                            "platform" to session.platform.name,
+                            "meetingLink" to session.meetingLink.trim().take(600).let { if (it.length < 5) fallbackLink else it },
+                            "meetingCode" to session.meetingCode.trim().take(80),
+                            "scheduledDate" to session.scheduledDate.trim().take(25).let { if (it.length < 8) "2026-01-01" else it },
+                            "startTime" to session.startTime.trim().take(40).let { if (it.length < 2) "04:00 PM" else it },
+                            "endTime" to session.endTime.trim().take(40),
+                            "topicDescription" to session.topicDescription.trim().take(400),
+                            "status" to session.status.name,
+                            "createdByName" to session.createdByName.trim().take(120),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    val createdAt = existing.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    val existingAdminUid = existing.getString("adminUid")?.takeIf { it.isNotBlank() } ?: adminUid
+                    ref.set(
+                        FirestoreCloudMappers.buildOnlineClassPayload(
+                            s = session.copy(id = sid, classId = cid),
+                            adminUid = existingAdminUid,
+                            existingCreatedAt = createdAt
+                        )
+                    ).await()
+                }
+            } else {
+                val safeCreatorRole = if (actorRole == UserRole.TEACHER) "TEACHER" else "ADMIN"
+                ref.set(
+                    FirestoreCloudMappers.buildOnlineClassPayload(
+                        s = session.copy(id = sid, classId = cid, createdByRole = safeCreatorRole),
+                        adminUid = adminUid
+                    )
+                ).await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+            throw e
+        }
+    }
+
+    suspend fun deleteOnlineClassCloud(sessionId: String) {
+        val sid = sanitizeId(sessionId)
+        val ref = db.collection("online_classes").document(sid)
+        try {
+            ref.delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, ref.path)
+            throw e
+        }
+    }
+
+    // --- Built-In In-App Live Classroom Sync ---
+
+    fun observeClassroomRoomState(sessionId: String): Flow<ClassroomRoomState?> = callbackFlow {
+        val sid = sanitizeId(sessionId)
+        val reg = db.collection("online_classes")
+            .document(sid)
+            .collection("room_state")
+            .document("current")
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    return@addSnapshotListener
+                }
+                val state = with(FirestoreCloudMappers) { snap?.toClassroomRoomState() }
+                trySend(state)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeClassroomParticipants(sessionId: String, classId: String): Flow<List<ClassroomParticipant>> = callbackFlow {
+        val sid = sanitizeId(sessionId)
+        val cid = sanitizeId(classId)
+        val reg = db.collection("online_classes")
+            .document(sid)
+            .collection("participants")
+            .whereEqualTo("classId", cid)
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val list = snap.documents.mapNotNull {
+                    with(FirestoreCloudMappers) { it.toClassroomParticipant() }
+                }.sortedWith(
+                    compareBy<ClassroomParticipant> {
+                        when (it.role) {
+                            "ADMIN", "TEACHER" -> 0
+                            else -> 1
+                        }
+                    }.thenBy { it.displayName }
+                )
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeClassroomMessages(sessionId: String, classId: String): Flow<List<ClassroomMessage>> = callbackFlow {
+        val sid = sanitizeId(sessionId)
+        val cid = sanitizeId(classId)
+        val reg = db.collection("online_classes")
+            .document(sid)
+            .collection("messages")
+            .whereEqualTo("classId", cid)
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val list = snap.documents.mapNotNull {
+                    with(FirestoreCloudMappers) { it.toClassroomMessage() }
+                }.sortedBy { it.createdAt }
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeClassroomWhiteboard(sessionId: String, classId: String): Flow<List<ClassroomStroke>> = callbackFlow {
+        val sid = sanitizeId(sessionId)
+        val cid = sanitizeId(classId)
+        val reg = db.collection("online_classes")
+            .document(sid)
+            .collection("whiteboard")
+            .whereEqualTo("classId", cid)
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val list = snap.documents.mapNotNull {
+                    with(FirestoreCloudMappers) { it.toClassroomStroke() }
+                }.sortedBy { it.createdAt }
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeIncomingClassroomSignals(sessionId: String, myUid: String): Flow<List<ClassroomSignal>> = callbackFlow {
+        val sid = sanitizeId(sessionId)
+        val cleanUid = sanitizeId(myUid)
+        val reg = db.collection("online_classes")
+            .document(sid)
+            .collection("signals")
+            .whereEqualTo("toUid", cleanUid)
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val list = snap.documents.mapNotNull {
+                    with(FirestoreCloudMappers) { it.toClassroomSignal() }
+                }.sortedBy { it.createdAt }
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun upsertClassroomRoomState(
+        sessionId: String,
+        state: ClassroomRoomState,
+        callerUid: String
+    ) {
+        val sid = sanitizeId(sessionId)
+        val ref = db.collection("online_classes")
+            .document(sid)
+            .collection("room_state")
+            .document("current")
+        try {
+            val existing = runCatching { ref.get().await() }.getOrNull()
+            if (existing != null && existing.exists()) {
+                ref.update(
+                    mapOf(
+                        "sabaqTitle" to state.sabaqTitle.trim().take(160),
+                        "sabaqFocusText" to state.sabaqFocusText.trim().take(800),
+                        "recitationMode" to state.recitationMode.name,
+                        "activeSpeakerUid" to state.activeSpeakerUid.trim().take(128),
+                        "activeSpeakerName" to state.activeSpeakerName.trim().take(120),
+                        "teacherMuteEpoch" to state.teacherMuteEpoch.coerceAtLeast(0L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val adminUid = resolveAcademyAdminUid(callerUid)
+                ref.set(
+                    FirestoreCloudMappers.buildClassroomRoomStatePayload(
+                        state = state.copy(sessionId = sid),
+                        adminUid = adminUid
+                    )
+                ).await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+        }
+    }
+
+    suspend fun upsertClassroomParticipant(
+        sessionId: String,
+        participant: ClassroomParticipant,
+        callerUid: String
+    ) {
+        val sid = sanitizeId(sessionId)
+        val uid = sanitizeId(participant.uid.ifBlank { callerUid })
+        val ref = db.collection("online_classes")
+            .document(sid)
+            .collection("participants")
+            .document(uid)
+        try {
+            val existing = runCatching { ref.get().await() }.getOrNull()
+            if (existing != null && existing.exists()) {
+                val safeRole = participant.role.trim().uppercase(Locale.US).let {
+                    if (it in listOf("ADMIN", "TEACHER", "PARENT")) it else "PARENT"
+                }
+                ref.update(
+                    mapOf(
+                        "displayName" to participant.displayName.trim().take(120).ifBlank { "Member" },
+                        "role" to safeRole,
+                        "linkedStudentIds" to participant.linkedStudentIds.map { sanitizeId(it) }.distinct().take(10),
+                        "isMicOn" to participant.isMicOn,
+                        "isCamOn" to participant.isCamOn,
+                        "isHandRaised" to participant.isHandRaised,
+                        "isPresentInRoom" to participant.isPresentInRoom,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val adminUid = resolveAcademyAdminUid(callerUid)
+                ref.set(
+                    FirestoreCloudMappers.buildClassroomParticipantPayload(
+                        p = participant.copy(uid = uid, sessionId = sid),
+                        adminUid = adminUid
+                    )
+                ).await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+        }
+    }
+
+    suspend fun deleteClassroomParticipant(sessionId: String, participantUid: String) {
+        val sid = sanitizeId(sessionId)
+        val uid = sanitizeId(participantUid)
+        runCatching {
+            db.collection("online_classes")
+                .document(sid)
+                .collection("participants")
+                .document(uid)
+                .delete()
+                .await()
+        }
+    }
+
+    suspend fun sendClassroomMessage(
+        sessionId: String,
+        message: ClassroomMessage,
+        callerUid: String
+    ) {
+        val sid = sanitizeId(sessionId)
+        val mid = sanitizeId(message.id.ifBlank { "msg_${UUID.randomUUID().toString().take(12)}" })
+        val ref = db.collection("online_classes")
+            .document(sid)
+            .collection("messages")
+            .document(mid)
+        try {
+            val adminUid = resolveAcademyAdminUid(callerUid)
+            ref.set(
+                FirestoreCloudMappers.buildClassroomMessagePayload(
+                    m = message.copy(id = mid, sessionId = sid, senderUid = sanitizeId(callerUid)),
+                    adminUid = adminUid
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+        }
+    }
+
+    suspend fun addClassroomStroke(
+        sessionId: String,
+        stroke: ClassroomStroke,
+        callerUid: String
+    ) {
+        val sid = sanitizeId(sessionId)
+        val stId = sanitizeId(stroke.id.ifBlank { "st_${UUID.randomUUID().toString().take(12)}" })
+        val ref = db.collection("online_classes")
+            .document(sid)
+            .collection("whiteboard")
+            .document(stId)
+        try {
+            val adminUid = resolveAcademyAdminUid(callerUid)
+            ref.set(
+                FirestoreCloudMappers.buildClassroomStrokePayload(
+                    st = stroke.copy(id = stId, sessionId = sid, authorUid = sanitizeId(callerUid)),
+                    adminUid = adminUid
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+        }
+    }
+
+    suspend fun clearClassroomWhiteboard(sessionId: String, classId: String) {
+        val sid = sanitizeId(sessionId)
+        val cid = sanitizeId(classId)
+        runCatching {
+            val snap = db.collection("online_classes")
+                .document(sid)
+                .collection("whiteboard")
+                .whereEqualTo("classId", cid)
+                .get()
+                .await()
+            val batch = db.batch()
+            snap.documents.take(400).forEach { doc -> batch.delete(doc.reference) }
+            if (!snap.isEmpty) {
+                batch.commit().await()
+            }
+        }
+    }
+
+    suspend fun sendClassroomSignal(
+        sessionId: String,
+        signal: ClassroomSignal,
+        callerUid: String
+    ) {
+        val sid = sanitizeId(sessionId)
+        val sigId = sanitizeId(signal.id.ifBlank { "sig_${UUID.randomUUID().toString().take(12)}" })
+        val ref = db.collection("online_classes")
+            .document(sid)
+            .collection("signals")
+            .document(sigId)
+        try {
+            val adminUid = resolveAcademyAdminUid(callerUid)
+            ref.set(
+                FirestoreCloudMappers.buildClassroomSignalPayload(
+                    sig = signal.copy(id = sigId, sessionId = sid, fromUid = sanitizeId(callerUid)),
+                    adminUid = adminUid
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+        }
+    }
+
+    suspend fun deleteClassroomSignal(sessionId: String, signalId: String) {
+        val sid = sanitizeId(sessionId)
+        val sigId = sanitizeId(signalId)
+        runCatching {
+            db.collection("online_classes")
+                .document(sid)
+                .collection("signals")
+                .document(sigId)
+                .delete()
+                .await()
+        }
+    }
+
+    /**
+     * One-shot background fetch using strictly single-field queries (zero composite indexes required)
+     * so JobScheduler can deliver mobile notifications even while the app UI is closed.
+     */
+    suspend fun fetchLatestNotificationsForProfile(
+        uid: String,
+        profile: CloudUserProfile
+    ): List<AcademyNotification> {
+        val results = linkedMapOf<String, AcademyNotification>()
+        try {
+            when (profile.role) {
+                UserRole.ADMIN -> {
+                    val adminUid = resolveAcademyAdminUid(uid)
+                    val snap = db.collection("notifications")
+                        .whereEqualTo("adminUid", adminUid)
+                        .get()
+                        .await()
+                    snap.documents.mapNotNull { it.toAcademyNotification() }
+                        .forEach { results[it.id] = it }
+                }
+                UserRole.TEACHER -> {
+                    runCatching {
+                        db.collection("notifications")
+                            .whereArrayContains("recipientScopes", "${ACADEMY_ID}_BROADCAST_TEACHER")
+                            .get()
+                            .await()
+                            .documents.mapNotNull { it.toAcademyNotification() }
+                            .filter { "TEACHER" in it.targetRoles.split(",") }
+                            .forEach { results[it.id] = it }
+                    }
+                    if (profile.teacherId.isNotBlank()) {
+                        runCatching {
+                            db.collection("notifications")
+                                .whereEqualTo("targetTeacherId", profile.teacherId)
+                                .get()
+                                .await()
+                                .documents.mapNotNull { it.toAcademyNotification() }
+                                .filter { "TEACHER" in it.targetRoles.split(",") }
+                                .forEach { results[it.id] = it }
+                        }
+                    }
+                    for (cid in profile.assignedClassIds) {
+                        val cleanCid = sanitizeId(cid)
+                        runCatching {
+                            db.collection("notifications")
+                                .whereEqualTo("targetClassId", cleanCid)
+                                .get()
+                                .await()
+                                .documents.mapNotNull { it.toAcademyNotification() }
+                                .filter { "TEACHER" in it.targetRoles.split(",") }
+                                .forEach { results[it.id] = it }
+                        }
+                    }
+                }
+                UserRole.PARENT -> {
+                    runCatching {
+                        db.collection("notifications")
+                            .whereArrayContains("recipientScopes", "${ACADEMY_ID}_BROADCAST_PARENT")
+                            .get()
+                            .await()
+                            .documents.mapNotNull { it.toAcademyNotification() }
+                            .filter { "PARENT" in it.targetRoles.split(",") }
+                            .forEach { results[it.id] = it }
+                    }
+                    for (sid in profile.linkedStudentIds) {
+                        val cleanSid = sanitizeId(sid)
+                        runCatching {
+                            db.collection("notifications")
+                                .whereEqualTo("targetStudentId", cleanSid)
+                                .get()
+                                .await()
+                                .documents.mapNotNull { it.toAcademyNotification() }
+                                .filter { "PARENT" in it.targetRoles.split(",") }
+                                .forEach { results[it.id] = it }
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "notifications")
+        }
+        return results.values.sortedByDescending { it.createdAt }
     }
 }

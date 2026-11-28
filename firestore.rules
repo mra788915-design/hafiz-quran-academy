@@ -521,6 +521,211 @@ service cloud.firestore {
              isValidTimestampPair(data);
     }
 
+    function isValidNotificationScopes(data) {
+      return !('recipientScopes' in data) || (
+        data.recipientScopes is list &&
+        data.recipientScopes.size() >= 1 &&
+        data.recipientScopes.size() <= 10 &&
+        (!((data.academyId + '_BROADCAST_TEACHER') in data.recipientScopes) || ('TEACHER' in data.targetRoles && data.targetClassId == '' && data.targetTeacherId == '' && data.targetStudentId == '')) &&
+        (!((data.academyId + '_BROADCAST_PARENT') in data.recipientScopes) || ('PARENT' in data.targetRoles && data.targetClassId == '' && data.targetTeacherId == '' && data.targetStudentId == ''))
+      );
+    }
+
+    function isValidCloudNotification(data) {
+      return isValidId(data.notificationId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidBoundedStr(data.title, 1, 150) &&
+             isValidBoundedStr(data.message, 1, 600) &&
+             data.category in ['ATTENDANCE', 'QURAN_LOG', 'NAMAZ_LOG', 'QAIDA_LOG', 'EXAM', 'EXAM_MARKS', 'LEAVE_REQUEST', 'FEE_CHALLAN', 'FEE_PAYMENT', 'CERTIFICATE', 'ANNOUNCEMENT', 'ONLINE_CLASS', 'GENERAL'] &&
+             data.targetRoles is list &&
+             data.targetRoles.size() >= 1 &&
+             data.targetRoles.size() <= 3 &&
+             data.targetRoles.hasOnly(['ADMIN', 'TEACHER', 'PARENT']) &&
+             isOptStr(data.targetStudentId, 128) &&
+             isOptStr(data.targetClassId, 128) &&
+             isOptStr(data.targetTeacherId, 128) &&
+             isValidNotificationScopes(data) &&
+             data.actorRole in ['ADMIN', 'TEACHER', 'PARENT'] &&
+             isOptStr(data.actorName, 120) &&
+             isReqStr(data.actorUid, 128) &&
+             isValidTimestampPair(data);
+    }
+
+    function canTeacherListNotification() {
+      let s = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return s.role == 'TEACHER' && (
+        (existing().targetClassId != '' && existing().targetClassId in s.assignedClassIds) ||
+        (s.teacherId != '' && existing().targetTeacherId != '' && existing().targetTeacherId == s.teacherId) ||
+        ('recipientScopes' in existing() && (s.academyId + '_BROADCAST_TEACHER') in existing().recipientScopes) ||
+        (existing().academyId == s.academyId && 'TEACHER' in existing().targetRoles && existing().targetClassId == '' && existing().targetTeacherId == '' && existing().targetStudentId == '')
+      );
+    }
+
+    function canParentListNotification() {
+      let s = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return s.role == 'PARENT' && (
+        (existing().targetStudentId != '' && existing().targetStudentId in s.linkedStudentIds) ||
+        ('recipientScopes' in existing() && (s.academyId + '_BROADCAST_PARENT') in existing().recipientScopes) ||
+        (existing().academyId == s.academyId && 'PARENT' in existing().targetRoles && existing().targetClassId == '' && existing().targetTeacherId == '' && existing().targetStudentId == '')
+      );
+    }
+
+    function isValidCloudOnlineClass(data) {
+      return isValidId(data.sessionId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidBoundedStr(data.title, 2, 150) &&
+             isValidId(data.classId) &&
+             isValidBoundedStr(data.className, 1, 120) &&
+             isOptStr(data.teacherId, 128) &&
+             isOptStr(data.teacherName, 120) &&
+             data.platform in ['IN_APP_LIVE', 'GOOGLE_MEET', 'ZOOM', 'WHATSAPP', 'MICROSOFT_TEAMS', 'OTHER'] &&
+             isValidBoundedStr(data.meetingLink, 5, 600) &&
+             isOptStr(data.meetingCode, 80) &&
+             isValidBoundedStr(data.scheduledDate, 8, 25) &&
+             isValidBoundedStr(data.startTime, 2, 40) &&
+             isOptStr(data.endTime, 40) &&
+             isOptStr(data.topicDescription, 400) &&
+             data.status in ['SCHEDULED', 'LIVE_NOW', 'COMPLETED', 'CANCELLED'] &&
+             data.createdByRole in ['ADMIN', 'TEACHER'] &&
+             isOptStr(data.createdByName, 120) &&
+             isValidTimestampPair(data);
+    }
+
+    function canTeacherListOnlineClass() {
+      let s = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return s.role == 'TEACHER' &&
+             exists(/databases/$(database)/documents/classes/$(existing().classId)) &&
+             get(/databases/$(database)/documents/classes/$(existing().classId)).data.academyId == s.academyId &&
+             (existing().classId in s.assignedClassIds ||
+              (s.teacherId != '' && get(/databases/$(database)/documents/classes/$(existing().classId)).data.assignedTeacherId == s.teacherId));
+    }
+
+    function canParentListOnlineClass() {
+      let s = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return s.role == 'PARENT' &&
+             s.linkedStudentIds.size() > 0 &&
+             exists(/databases/$(database)/documents/classes/$(existing().classId)) &&
+             get(/databases/$(database)/documents/classes/$(existing().classId)).data.academyId == s.academyId &&
+             get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds.hasAny(s.linkedStudentIds);
+    }
+
+    function isParentOfClass(academyId, classId) {
+      let s = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return hasUserSession() &&
+             s.role == 'PARENT' &&
+             s.academyId == academyId &&
+             s.linkedStudentIds.size() > 0 &&
+             exists(/databases/$(database)/documents/classes/$(classId)) &&
+             get(/databases/$(database)/documents/classes/$(classId)).data.academyId == academyId &&
+             get(/databases/$(database)/documents/classes/$(classId)).data.studentIds.hasAny(s.linkedStudentIds);
+    }
+
+    function isSessionHost(sessionId) {
+      let oc = get(/databases/$(database)/documents/online_classes/$(sessionId)).data;
+      return exists(/databases/$(database)/documents/online_classes/$(sessionId)) && (
+        oc.adminUid == request.auth.uid ||
+        isAdminInAcademy(oc.academyId) ||
+        isTeacherOfClass(oc.academyId, oc.classId)
+      );
+    }
+
+    function isSessionMember(sessionId) {
+      let oc = get(/databases/$(database)/documents/online_classes/$(sessionId)).data;
+      return exists(/databases/$(database)/documents/online_classes/$(sessionId)) && (
+        oc.adminUid == request.auth.uid ||
+        isAdminInAcademy(oc.academyId) ||
+        isTeacherOfClass(oc.academyId, oc.classId) ||
+        isParentOfClass(oc.academyId, oc.classId)
+      );
+    }
+
+    function isValidClassroomRoomState(data) {
+      return isValidId(data.sessionId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidId(data.classId) &&
+             isOptStr(data.sabaqTitle, 160) &&
+             isOptStr(data.sabaqFocusText, 800) &&
+             data.recitationMode in ['SABAQ', 'SABQI', 'MANZIL', 'QAIDA', 'NAMAZ_DUA', 'TAJWEED_DRILL', 'GENERAL'] &&
+             isOptStr(data.activeSpeakerUid, 128) &&
+             isOptStr(data.activeSpeakerName, 120) &&
+             data.teacherMuteEpoch is int && data.teacherMuteEpoch >= 0 &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidClassroomParticipant(data) {
+      return isValidId(data.participantUid) &&
+             isValidId(data.sessionId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidId(data.classId) &&
+             isValidBoundedStr(data.displayName, 1, 120) &&
+             data.role in ['ADMIN', 'TEACHER', 'PARENT'] &&
+             isValidIdList(data.linkedStudentIds, 10) &&
+             data.isMicOn is bool &&
+             data.isCamOn is bool &&
+             data.isHandRaised is bool &&
+             data.isPresentInRoom is bool &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidClassroomMessage(data) {
+      return isValidId(data.msgId) &&
+             isValidId(data.sessionId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidId(data.classId) &&
+             isValidId(data.senderUid) &&
+             isValidBoundedStr(data.senderName, 1, 120) &&
+             data.senderRole in ['ADMIN', 'TEACHER', 'PARENT'] &&
+             isValidBoundedStr(data.messageText, 1, 500) &&
+             data.messageType in ['CHAT', 'REACTION', 'QUESTION', 'SABAQ_CUE'] &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidClassroomStroke(data) {
+      return isValidId(data.strokeId) &&
+             isValidId(data.sessionId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidId(data.classId) &&
+             isValidId(data.authorUid) &&
+             isValidBoundedStr(data.colorHex, 4, 16) &&
+             data.strokeWidth is number && data.strokeWidth >= 1 && data.strokeWidth <= 24 &&
+             isValidBoundedStr(data.points, 3, 3500) &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidClassroomSignal(data) {
+      return isValidId(data.signalId) &&
+             isValidId(data.sessionId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidId(data.classId) &&
+             isValidId(data.fromUid) &&
+             isValidId(data.toUid) &&
+             data.signalType in ['OFFER', 'ANSWER', 'ICE'] &&
+             isOptStr(data.sdp, 14000) &&
+             isOptStr(data.sdpMid, 64) &&
+             data.sdpMLineIndex is int && data.sdpMLineIndex >= -1 && data.sdpMLineIndex <= 64 &&
+             isOptStr(data.candidate, 2000) &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidCloudHoliday(data) {
+      return isValidId(data.holidayId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidBoundedStr(data.date, 8, 25) &&
+             isValidBoundedStr(data.title, 2, 150) &&
+             isValidBoundedStr(data.reason, 2, 400) &&
+             data.holidayType in ['ACADEMY_BREAK', 'ISLAMIC_FESTIVAL', 'NATIONAL', 'SPECIAL'] &&
+             isOptStr(data.createdByName, 120) &&
+             isValidTimestampPair(data);
+    }
+
     // --- Collection Rules ---
 
     // 1. User Sessions
@@ -567,9 +772,14 @@ service cloud.firestore {
                        isValidId(academyId) &&
                        isValidAcademyDirectory(incoming()) &&
                        incoming().academyId == existing().academyId &&
-                       incoming().createdAt == existing().createdAt &&
-                       isAdminInAcademy(academyId) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'examIds', 'updatedAt']);
+                       incoming().createdAt == existing().createdAt && (
+                         (isAdminInAcademy(academyId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'examIds', 'updatedAt'])) ||
+                         (isTeacherInAcademy(academyId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['examIds', 'updatedAt']) &&
+                          'examIds' in incoming() &&
+                          (!('examIds' in existing()) || incoming().examIds.hasAll(existing().examIds)))
+                       );
 
       allow delete: if false;
     }
@@ -1096,7 +1306,7 @@ service cloud.firestore {
              );
     }
 
-    // 17. Academy Exams (Tests, Mid Exams, Final Exams — Created/Edited/Deleted EXCLUSIVELY by Admin)
+    // 17. Academy Exams (Tests, Mid Exams, Final Exams — Admin full CRUD; Assigned Teacher create/update for assigned class ONLY, NO delete)
     match /exams/{examId} {
       allow get: if isSignedIn() && isValidId(examId) && (
         resource == null
@@ -1116,17 +1326,29 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['examId', 'academyId', 'adminUid', 'title', 'examType', 'subjectName', 'classId', 'className', 'academicTerm', 'examDate', 'totalMarks', 'passingMarks', 'instructions', 'createdByAdminName', 'createdAt', 'updatedAt']) &&
                        isValidCloudExam(incoming()) &&
                        incoming().examId == examId &&
-                       isAdminInAcademy(incoming().academyId) &&
-                       exists(/databases/$(database)/documents/classes/$(incoming().classId));
+                       exists(/databases/$(database)/documents/classes/$(incoming().classId)) &&
+                       (
+                         isAdminInAcademy(incoming().academyId) ||
+                         (
+                           isTeacherOfClass(incoming().academyId, incoming().classId) &&
+                           exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                           incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid
+                         )
+                       );
 
       allow update: if isSignedIn() &&
                        isValidId(examId) &&
                        isValidCloudExam(incoming()) &&
                        incoming().examId == existing().examId &&
                        incoming().academyId == existing().academyId &&
-                       incoming().createdAt == existing().createdAt &&
-                       isAdminInAcademy(existing().academyId) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'title', 'examType', 'subjectName', 'classId', 'className', 'academicTerm', 'examDate', 'totalMarks', 'passingMarks', 'instructions', 'createdByAdminName', 'updatedAt']);
+                       incoming().createdAt == existing().createdAt && (
+                         (isAdminInAcademy(existing().academyId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'title', 'examType', 'subjectName', 'classId', 'className', 'academicTerm', 'examDate', 'totalMarks', 'passingMarks', 'instructions', 'createdByAdminName', 'updatedAt'])) ||
+                         (isTeacherOfClass(existing().academyId, existing().classId) &&
+                          incoming().adminUid == existing().adminUid &&
+                          incoming().classId == existing().classId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'examType', 'subjectName', 'className', 'academicTerm', 'examDate', 'totalMarks', 'passingMarks', 'instructions', 'createdByAdminName', 'updatedAt']))
+                       );
 
       allow delete: if isSignedIn() && isValidId(examId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
@@ -1176,6 +1398,327 @@ service cloud.firestore {
                (isTeacherOfClass(ext.academyId, ext.classId) &&
                 inc.diff(ext).affectedKeys().hasOnly(['obtainedMarks', 'grade', 'isAbsent', 'remarks', 'gradedByTeacherId', 'gradedByTeacherName', 'updatedAt']))
              );
+    }
+
+    // 19. Real-Time Cross-Portal Notifications (Strictly Role-, Class-, & Child-Scoped)
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && (
+        resource == null
+          ? isEnrolledInAcademy('hqa_main')
+          : (
+              existing().adminUid == request.auth.uid ||
+              isAdminInAcademy(existing().academyId) ||
+              ('TEACHER' in existing().targetRoles && isTeacherInAcademy(existing().academyId) && (
+                (existing().targetClassId != '' && isTeacherOfClass(existing().academyId, existing().targetClassId)) ||
+                (existing().targetTeacherId != '' && isTeacherWithId(existing().academyId, existing().targetTeacherId)) ||
+                (existing().targetClassId == '' && existing().targetTeacherId == '' && existing().targetStudentId == '')
+              )) ||
+              ('PARENT' in existing().targetRoles && (
+                (existing().targetStudentId != '' && isParentOfStudent(existing().academyId, existing().targetStudentId)) ||
+                (existing().targetClassId == '' && existing().targetTeacherId == '' && existing().targetStudentId == '' && isEnrolledInAcademy(existing().academyId))
+              ))
+            )
+      );
+
+      allow list: if isSignedIn() && (
+        existing().adminUid == request.auth.uid ||
+        isAdminInAcademy(existing().academyId) ||
+        (hasUserSession() && (canTeacherListNotification() || canParentListNotification()))
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(notificationId) &&
+                       incoming().keys().hasAll(['notificationId', 'academyId', 'adminUid', 'title', 'message', 'category', 'targetRoles', 'targetStudentId', 'targetClassId', 'targetTeacherId', 'actorRole', 'actorName', 'actorUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['notificationId', 'academyId', 'adminUid', 'title', 'message', 'category', 'targetRoles', 'targetStudentId', 'targetClassId', 'targetTeacherId', 'recipientScopes', 'actorRole', 'actorName', 'actorUid', 'createdAt', 'updatedAt']) &&
+                       isValidCloudNotification(incoming()) &&
+                       incoming().notificationId == notificationId &&
+                       incoming().actorUid == request.auth.uid && (
+                         (isAdminInAcademy(incoming().academyId) && incoming().actorRole == 'ADMIN') ||
+                         (
+                           incoming().actorRole == 'TEACHER' &&
+                           incoming().targetClassId != '' &&
+                           isTeacherOfClass(incoming().academyId, incoming().targetClassId) &&
+                           exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                           incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid
+                         ) ||
+                         (
+                           incoming().actorRole == 'PARENT' &&
+                           incoming().targetStudentId != '' &&
+                           isParentOfStudent(incoming().academyId, incoming().targetStudentId) &&
+                           exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                           incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid
+                         )
+                       );
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(notificationId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+    }
+
+    // 20. Online Classes / Live Halaqah Sessions (Admin + Assigned Teacher manage; Enrolled Parents read-only)
+    match /online_classes/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && (
+        resource == null
+          ? isEnrolledInAcademy('hqa_main')
+          : (
+              existing().adminUid == request.auth.uid ||
+              isAdminInAcademy(existing().academyId) ||
+              isTeacherOfClass(existing().academyId, existing().classId) ||
+              (hasUserSession() && canParentListOnlineClass())
+            )
+      );
+
+      allow list: if isSignedIn() && (
+        existing().adminUid == request.auth.uid ||
+        isAdminInAcademy(existing().academyId) ||
+        (hasUserSession() && (canTeacherListOnlineClass() || canParentListOnlineClass()))
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(sessionId) &&
+                       incoming().keys().hasAll(['sessionId', 'academyId', 'adminUid', 'title', 'classId', 'className', 'teacherId', 'teacherName', 'platform', 'meetingLink', 'meetingCode', 'scheduledDate', 'startTime', 'endTime', 'topicDescription', 'status', 'createdByRole', 'createdByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['sessionId', 'academyId', 'adminUid', 'title', 'classId', 'className', 'teacherId', 'teacherName', 'platform', 'meetingLink', 'meetingCode', 'scheduledDate', 'startTime', 'endTime', 'topicDescription', 'status', 'createdByRole', 'createdByName', 'createdAt', 'updatedAt']) &&
+                       isValidCloudOnlineClass(incoming()) &&
+                       incoming().sessionId == sessionId &&
+                       exists(/databases/$(database)/documents/classes/$(incoming().classId)) && (
+                         isAdminInAcademy(incoming().academyId) ||
+                         (
+                           incoming().createdByRole == 'TEACHER' &&
+                           isTeacherOfClass(incoming().academyId, incoming().classId) &&
+                           exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                           incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid
+                         )
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidId(sessionId) &&
+                       isValidCloudOnlineClass(incoming()) &&
+                       incoming().sessionId == existing().sessionId &&
+                       incoming().academyId == existing().academyId &&
+                       incoming().adminUid == existing().adminUid &&
+                       incoming().createdAt == existing().createdAt && (
+                         (isAdminInAcademy(existing().academyId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'classId', 'className', 'teacherId', 'teacherName', 'platform', 'meetingLink', 'meetingCode', 'scheduledDate', 'startTime', 'endTime', 'topicDescription', 'status', 'createdByRole', 'createdByName', 'updatedAt'])) ||
+                         (isTeacherOfClass(existing().academyId, existing().classId) &&
+                          incoming().classId == existing().classId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'teacherId', 'teacherName', 'platform', 'meetingLink', 'meetingCode', 'scheduledDate', 'startTime', 'endTime', 'topicDescription', 'status', 'createdByName', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(sessionId) && (
+        resource == null
+          ? isAdminInAcademy('hqa_main')
+          : (
+              existing().adminUid == request.auth.uid ||
+              isAdminInAcademy(existing().academyId) ||
+              isTeacherOfClass(existing().academyId, existing().classId)
+            )
+      );
+
+      // 20a. Live Classroom Room State (Sabaq Spotlight & Host Controls)
+      match /room_state/{docId} {
+        allow get: if isSignedIn() && isValidId(sessionId) && docId == 'current' && isSessionMember(sessionId);
+        allow list: if false;
+
+        allow create: if isSignedIn() &&
+                         isValidId(sessionId) &&
+                         docId == 'current' &&
+                         incoming().keys().hasAll(['sessionId', 'academyId', 'adminUid', 'classId', 'sabaqTitle', 'sabaqFocusText', 'recitationMode', 'activeSpeakerUid', 'activeSpeakerName', 'teacherMuteEpoch', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['sessionId', 'academyId', 'adminUid', 'classId', 'sabaqTitle', 'sabaqFocusText', 'recitationMode', 'activeSpeakerUid', 'activeSpeakerName', 'teacherMuteEpoch', 'createdAt', 'updatedAt']) &&
+                         isValidClassroomRoomState(incoming()) &&
+                         incoming().sessionId == sessionId &&
+                         isSessionHost(sessionId) &&
+                         incoming().classId == get(/databases/$(database)/documents/online_classes/$(sessionId)).data.classId &&
+                         incoming().academyId == get(/databases/$(database)/documents/online_classes/$(sessionId)).data.academyId;
+
+        allow update: if isSignedIn() &&
+                         isValidId(sessionId) &&
+                         docId == 'current' &&
+                         isValidClassroomRoomState(incoming()) &&
+                         incoming().sessionId == existing().sessionId &&
+                         incoming().academyId == existing().academyId &&
+                         incoming().classId == existing().classId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isSessionHost(sessionId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['sabaqTitle', 'sabaqFocusText', 'recitationMode', 'activeSpeakerUid', 'activeSpeakerName', 'teacherMuteEpoch', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(sessionId) && docId == 'current' && isSessionHost(sessionId);
+      }
+
+      // 20b. Live Classroom Participants (Presence, Mic/Cam, Raise Hand)
+      match /participants/{participantUid} {
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(participantUid) && isSessionMember(sessionId);
+        allow list: if isSignedIn() && (
+          existing().adminUid == request.auth.uid ||
+          isAdminInAcademy(existing().academyId) ||
+          (hasUserSession() && (canTeacherListOnlineClass() || canParentListOnlineClass()))
+        );
+
+        allow create: if isSignedIn() &&
+                         isValidId(sessionId) &&
+                         isValidId(participantUid) &&
+                         request.auth.uid == participantUid &&
+                         incoming().participantUid == request.auth.uid &&
+                         incoming().keys().hasAll(['participantUid', 'sessionId', 'academyId', 'adminUid', 'classId', 'displayName', 'role', 'linkedStudentIds', 'isMicOn', 'isCamOn', 'isHandRaised', 'isPresentInRoom', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['participantUid', 'sessionId', 'academyId', 'adminUid', 'classId', 'displayName', 'role', 'linkedStudentIds', 'isMicOn', 'isCamOn', 'isHandRaised', 'isPresentInRoom', 'createdAt', 'updatedAt']) &&
+                         isValidClassroomParticipant(incoming()) &&
+                         incoming().sessionId == sessionId &&
+                         isSessionMember(sessionId) &&
+                         incoming().classId == get(/databases/$(database)/documents/online_classes/$(sessionId)).data.classId &&
+                         incoming().academyId == get(/databases/$(database)/documents/online_classes/$(sessionId)).data.academyId;
+
+        allow update: if isSignedIn() &&
+                         isValidId(sessionId) &&
+                         isValidId(participantUid) &&
+                         isValidClassroomParticipant(incoming()) &&
+                         incoming().participantUid == existing().participantUid &&
+                         incoming().sessionId == existing().sessionId &&
+                         incoming().academyId == existing().academyId &&
+                         incoming().classId == existing().classId &&
+                         incoming().createdAt == existing().createdAt && (
+                           (request.auth.uid == participantUid &&
+                            isSessionMember(sessionId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'linkedStudentIds', 'isMicOn', 'isCamOn', 'isHandRaised', 'isPresentInRoom', 'updatedAt'])) ||
+                           (isSessionHost(sessionId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['isMicOn', 'isHandRaised', 'isPresentInRoom', 'updatedAt']))
+                         );
+
+        allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(participantUid) && (
+          resource == null
+            ? isEnrolledInAcademy('hqa_main')
+            : (request.auth.uid == participantUid || isSessionHost(sessionId))
+        );
+      }
+
+      // 20c. Live Classroom Chat & Reactions
+      match /messages/{msgId} {
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(msgId) && isSessionMember(sessionId);
+        allow list: if isSignedIn() && (
+          existing().adminUid == request.auth.uid ||
+          isAdminInAcademy(existing().academyId) ||
+          (hasUserSession() && (canTeacherListOnlineClass() || canParentListOnlineClass()))
+        );
+
+        allow create: if isSignedIn() &&
+                         isValidId(sessionId) &&
+                         isValidId(msgId) &&
+                         incoming().keys().hasAll(['msgId', 'sessionId', 'academyId', 'adminUid', 'classId', 'senderUid', 'senderName', 'senderRole', 'messageText', 'messageType', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['msgId', 'sessionId', 'academyId', 'adminUid', 'classId', 'senderUid', 'senderName', 'senderRole', 'messageText', 'messageType', 'createdAt', 'updatedAt']) &&
+                         isValidClassroomMessage(incoming()) &&
+                         incoming().msgId == msgId &&
+                         incoming().sessionId == sessionId &&
+                         incoming().senderUid == request.auth.uid &&
+                         isSessionMember(sessionId) &&
+                         incoming().classId == get(/databases/$(database)/documents/online_classes/$(sessionId)).data.classId &&
+                         incoming().academyId == get(/databases/$(database)/documents/online_classes/$(sessionId)).data.academyId;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(msgId) && (
+          resource == null
+            ? isSessionHost(sessionId)
+            : (existing().senderUid == request.auth.uid || isSessionHost(sessionId))
+        );
+      }
+
+      // 20d. Live Interactive Sabaq Chalkboard Strokes (Host draws; Class Members observe)
+      match /whiteboard/{strokeId} {
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(strokeId) && isSessionMember(sessionId);
+        allow list: if isSignedIn() && (
+          existing().adminUid == request.auth.uid ||
+          isAdminInAcademy(existing().academyId) ||
+          (hasUserSession() && (canTeacherListOnlineClass() || canParentListOnlineClass()))
+        );
+
+        allow create: if isSignedIn() &&
+                         isValidId(sessionId) &&
+                         isValidId(strokeId) &&
+                         incoming().keys().hasAll(['strokeId', 'sessionId', 'academyId', 'adminUid', 'classId', 'authorUid', 'colorHex', 'strokeWidth', 'points', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['strokeId', 'sessionId', 'academyId', 'adminUid', 'classId', 'authorUid', 'colorHex', 'strokeWidth', 'points', 'createdAt', 'updatedAt']) &&
+                         isValidClassroomStroke(incoming()) &&
+                         incoming().strokeId == strokeId &&
+                         incoming().sessionId == sessionId &&
+                         incoming().authorUid == request.auth.uid &&
+                         isSessionHost(sessionId) &&
+                         incoming().classId == get(/databases/$(database)/documents/online_classes/$(sessionId)).data.classId &&
+                         incoming().academyId == get(/databases/$(database)/documents/online_classes/$(sessionId)).data.academyId;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(strokeId) && isSessionHost(sessionId);
+      }
+
+      // 20e. Live WebRTC Peer Signaling (Strictly Sender/Receiver Scoped)
+      match /signals/{signalId} {
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(signalId) && (
+          resource == null
+            ? isEnrolledInAcademy('hqa_main')
+            : (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isAdminInAcademy(existing().academyId))
+        );
+
+        allow list: if isSignedIn() && (
+          existing().toUid == request.auth.uid ||
+          existing().fromUid == request.auth.uid
+        );
+
+        allow create: if isSignedIn() &&
+                         isValidId(sessionId) &&
+                         isValidId(signalId) &&
+                         incoming().keys().hasAll(['signalId', 'sessionId', 'academyId', 'adminUid', 'classId', 'fromUid', 'toUid', 'signalType', 'sdp', 'sdpMid', 'sdpMLineIndex', 'candidate', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['signalId', 'sessionId', 'academyId', 'adminUid', 'classId', 'fromUid', 'toUid', 'signalType', 'sdp', 'sdpMid', 'sdpMLineIndex', 'candidate', 'createdAt', 'updatedAt']) &&
+                         isValidClassroomSignal(incoming()) &&
+                         incoming().signalId == signalId &&
+                         incoming().sessionId == sessionId &&
+                         incoming().fromUid == request.auth.uid &&
+                         incoming().toUid != request.auth.uid &&
+                         isSessionMember(sessionId) &&
+                         incoming().classId == get(/databases/$(database)/documents/online_classes/$(sessionId)).data.classId &&
+                         incoming().academyId == get(/databases/$(database)/documents/online_classes/$(sessionId)).data.academyId;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(signalId) && (
+          resource == null
+            ? isEnrolledInAcademy('hqa_main')
+            : (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isSessionHost(sessionId))
+        );
+      }
+    }
+
+    // 21. Academy Holidays (Admin full CRUD; Enrolled Teachers & Parents read/list within Academy)
+    match /holidays/{holidayId} {
+      allow get: if isSignedIn() && isValidId(holidayId) && (
+        resource == null
+          ? isEnrolledInAcademy('hqa_main')
+          : (existing().adminUid == request.auth.uid || isEnrolledInAcademy(existing().academyId))
+      );
+
+      allow list: if isSignedIn() && (
+        existing().adminUid == request.auth.uid ||
+        isEnrolledInAcademy(existing().academyId)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(holidayId) &&
+                       incoming().keys().hasAll(['holidayId', 'academyId', 'adminUid', 'date', 'title', 'reason', 'holidayType', 'createdByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['holidayId', 'academyId', 'adminUid', 'date', 'title', 'reason', 'holidayType', 'createdByName', 'createdAt', 'updatedAt']) &&
+                       isValidCloudHoliday(incoming()) &&
+                       incoming().holidayId == holidayId &&
+                       isAdminInAcademy(incoming().academyId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(holidayId) &&
+                       isValidCloudHoliday(incoming()) &&
+                       incoming().holidayId == existing().holidayId &&
+                       incoming().academyId == existing().academyId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isAdminInAcademy(existing().academyId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'date', 'title', 'reason', 'holidayType', 'createdByName', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(holidayId) && (
+        resource == null
+          ? isAdminInAcademy('hqa_main')
+          : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId))
+      );
     }
   }
 }

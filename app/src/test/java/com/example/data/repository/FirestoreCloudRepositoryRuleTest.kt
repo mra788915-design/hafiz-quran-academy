@@ -834,6 +834,155 @@ class FirestoreCloudRepositoryRuleTest : FirestoreEmulatorTestBase() {
         }
     }
 
+    @Test
+    fun onlineClassesAndSingleFieldNotificationsSyncAcrossPortals(): Unit = runBlocking {
+        val (adminUid, adminCloudRepo) = ensureAdminBootstrapped()
+        val adminLocalDb = createInMemoryDb()
+        val teacherLocalDb = createInMemoryDb()
+        val parentLocalDb = createInMemoryDb()
+        try {
+            val adminAcademyRepo = AcademyRepository(adminLocalDb, adminCloudRepo).apply {
+                activeCloudUid = adminUid
+                activePortalRole = UserRole.ADMIN
+                activeActorName = "Nazim-e-Aala"
+            }
+            val adminProfile = withTimeout(DEFAULT_TIMEOUT_MS) {
+                adminCloudRepo.authenticateAndClaimSession(
+                    uid = adminUid,
+                    email = ADMIN_EMAIL,
+                    usernameInput = "admin",
+                    passwordInput = "Admin@123",
+                    requiredRole = UserRole.ADMIN
+                ).getOrThrow()
+            }
+            val adminSyncJob = launch {
+                adminCloudRepo.syncRoleDataRealtime(
+                    uid = adminUid,
+                    profile = adminProfile,
+                    localDb = adminLocalDb,
+                    onSessionRevoked = {},
+                    onProfileUpdated = {}
+                )
+            }
+            withTimeout(FLOW_TIMEOUT_MS) {
+                adminAcademyRepo.allClasses.first { it.any { c -> c.id == "cls_hifz_1" } }
+            }
+
+            // Admin schedules Online Class for cls_hifz_1 & posts a Notice
+            val createdSession = withTimeout(DEFAULT_TIMEOUT_MS) {
+                adminAcademyRepo.createOrUpdateOnlineClass(
+                    title = "Live Hifz Tajweed Halaqah",
+                    classId = "cls_hifz_1",
+                    platform = com.example.data.models.OnlineClassPlatform.GOOGLE_MEET,
+                    meetingLink = "https://meet.google.com/hqa-cloud-test",
+                    meetingCode = "hqa-cloud-test",
+                    scheduledDate = "2026-11-23",
+                    startTime = "05:00 PM",
+                    endTime = "06:00 PM",
+                    topicDescription = "Surah Mulk Sabaq",
+                    status = com.example.data.models.OnlineClassStatus.SCHEDULED
+                ).getOrThrow()
+            }
+            withTimeout(DEFAULT_TIMEOUT_MS) {
+                adminAcademyRepo.postAnnouncement(
+                    title = "Evening Online Class Alert",
+                    content = "All Hifz Halaqah 1 students must join online at 5 PM.",
+                    targetRole = "All",
+                    priority = "High"
+                )
+            }
+            adminSyncJob.cancelAndJoin()
+
+            // Teacher signs in -> sees scheduled class -> marks LIVE_NOW
+            val teacherUid = signInTestUser(TEACHER_EMAIL)
+            val teacherCloudRepo = FirestoreCloudRepository(firestore)
+            val teacherProfile = withTimeout(DEFAULT_TIMEOUT_MS) {
+                teacherCloudRepo.authenticateAndClaimSession(
+                    uid = teacherUid,
+                    email = TEACHER_EMAIL,
+                    usernameInput = "qari.abdullah",
+                    passwordInput = "Tchr@101",
+                    requiredRole = UserRole.TEACHER
+                ).getOrThrow()
+            }
+            val teacherSyncJob = launch {
+                teacherCloudRepo.syncRoleDataRealtime(
+                    uid = teacherUid,
+                    profile = teacherProfile,
+                    localDb = teacherLocalDb,
+                    onSessionRevoked = {},
+                    onProfileUpdated = {}
+                )
+            }
+            withTimeout(FLOW_TIMEOUT_MS) {
+                teacherLocalDb.onlineClassDao().getAllOnlineClassesFlow().first { list ->
+                    list.any { it.id == createdSession.id }
+                }
+            }
+            val teacherAcademyRepo = AcademyRepository(teacherLocalDb, teacherCloudRepo).apply {
+                activeCloudUid = teacherUid
+                activePortalRole = UserRole.TEACHER
+                activeActorName = teacherProfile.displayName
+            }
+            val liveSession = withTimeout(DEFAULT_TIMEOUT_MS) {
+                teacherAcademyRepo.updateOnlineClassStatus(
+                    sessionId = createdSession.id,
+                    newStatus = com.example.data.models.OnlineClassStatus.LIVE_NOW,
+                    allowedClassIds = teacherProfile.assignedClassIds.toSet()
+                ).getOrThrow()
+            }
+            assertEquals(com.example.data.models.OnlineClassStatus.LIVE_NOW, liveSession.status)
+            teacherSyncJob.cancelAndJoin()
+
+            // Parent signs in -> receives LIVE_NOW Online Class AND single-field background notifications
+            val parentUid = signInTestUser(PARENT_1_EMAIL)
+            val parentCloudRepo = FirestoreCloudRepository(firestore)
+            val parentProfile = withTimeout(DEFAULT_TIMEOUT_MS) {
+                parentCloudRepo.authenticateAndClaimSession(
+                    uid = parentUid,
+                    email = PARENT_1_EMAIL,
+                    usernameInput = "p.farooq",
+                    passwordInput = "Prnt@101",
+                    requiredRole = UserRole.PARENT
+                ).getOrThrow()
+            }
+            val parentSyncJob = launch {
+                parentCloudRepo.syncRoleDataRealtime(
+                    uid = parentUid,
+                    profile = parentProfile,
+                    localDb = parentLocalDb,
+                    onSessionRevoked = {},
+                    onProfileUpdated = {}
+                )
+            }
+            val syncedForParent = withTimeout(FLOW_TIMEOUT_MS) {
+                parentLocalDb.onlineClassDao().getAllOnlineClassesFlow().first { list ->
+                    list.any { it.id == createdSession.id && it.status == com.example.data.models.OnlineClassStatus.LIVE_NOW }
+                }
+            }
+            assertTrue(syncedForParent.any { it.id == createdSession.id })
+
+            val singleFieldNotifs = withTimeout(DEFAULT_TIMEOUT_MS) {
+                parentCloudRepo.fetchLatestNotificationsForProfile(parentUid, parentProfile)
+            }
+            assertTrue(singleFieldNotifs.any { it.title.contains("Evening Online Class Alert") })
+            parentSyncJob.cancelAndJoin()
+
+            // Clean up
+            val (adminCleanupUid, adminCleanupRepo) = ensureAdminBootstrapped()
+            val cleanupAcademyRepo = AcademyRepository(adminLocalDb, adminCleanupRepo).apply {
+                activeCloudUid = adminCleanupUid
+            }
+            withTimeout(DEFAULT_TIMEOUT_MS) {
+                cleanupAcademyRepo.deleteOnlineClass(createdSession.id)
+            }
+        } finally {
+            teacherLocalDb.close()
+            parentLocalDb.close()
+            adminLocalDb.close()
+        }
+    }
+
     private companion object {
         const val ADMIN_EMAIL = "admin_test@hqa.edu"
         const val TEACHER_EMAIL = "qari_test@hqa.edu"

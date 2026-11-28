@@ -7,6 +7,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Print
@@ -26,6 +27,7 @@ import com.example.data.models.Student
 import com.example.data.models.StudentStatus
 import com.example.data.models.Teacher
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.StudentDigitalIdCardDialog
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -39,6 +41,14 @@ fun StudentProfileDialog(
 ) {
     val formatter = remember { NumberFormat.getNumberInstance(Locale.US) }
     var showWithdrawConfirm by remember { mutableStateOf(false) }
+    var showDigitalIdCard by remember { mutableStateOf(false) }
+
+    if (showDigitalIdCard) {
+        StudentDigitalIdCardDialog(
+            student = student,
+            onDismiss = { showDigitalIdCard = false }
+        )
+    }
 
     if (showWithdrawConfirm) {
         AlertDialog(
@@ -175,6 +185,18 @@ fun StudentProfileDialog(
                             "Complete Course & Issue Printable Certificate"
                         }
                     )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { showDigitalIdCard = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_digital_id_card_btn")
+                ) {
+                    Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("View Digital QR ID Card")
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))

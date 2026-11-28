@@ -1,10 +1,13 @@
 package com.example.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
 
 private val DarkColorScheme = darkColorScheme(
     primary = EmeraldPrimaryDark,
@@ -25,7 +28,8 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = OnSurfaceDark,
     surfaceVariant = SurfaceVariantDark,
     onSurfaceVariant = OnSurfaceVariantDark,
-    outline = OutlineColor
+    outline = HairlineBorderDark,
+    outlineVariant = HairlineBorderDark
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -47,7 +51,16 @@ private val LightColorScheme = lightColorScheme(
     onSurface = NeutralOnSurface,
     surfaceVariant = SurfaceVariant,
     onSurfaceVariant = OnSurfaceVariant,
-    outline = OutlineColor
+    outline = OutlineColor,
+    outlineVariant = HairlineBorder
+)
+
+val AcademyShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
@@ -60,6 +73,7 @@ fun HafizQuranAcademyTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
+        shapes = AcademyShapes,
         content = content
     )
 }

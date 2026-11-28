@@ -226,4 +226,261 @@ class ExampleRobolectricTest {
         )
         assertTrue(reportPdf.exists() && reportPdf.length() > 500)
     }
+
+    @Test
+    fun `teacher can create exam for assigned class and is blocked from unassigned class`() = runBlocking {
+        repository.seedInitialDataIfEmpty()
+        val classes = database.classDao().getAllClasses()
+        assertTrue(classes.size >= 2)
+        val assignedClass = classes[0]
+        val unassignedClass = classes[1]
+
+        val teacherExamResult = repository.createOrUpdateExam(
+            title = "Weekly Tajweed Quiz",
+            examType = com.example.data.models.ExamType.TEST,
+            subjectName = "Tajweed Rules",
+            classId = assignedClass.id,
+            academicTerm = "2026-2027",
+            examDate = "2026-11-21",
+            totalMarks = 50.0,
+            passingMarks = 20.0,
+            instructions = "Quiz on Noon Sakinah rules.",
+            createdByAdminName = "Qari Abdullah (Ustadh)",
+            allowedClassIds = setOf(assignedClass.id)
+        )
+        assertTrue(teacherExamResult.isSuccess)
+        assertEquals(assignedClass.id, teacherExamResult.getOrThrow().classId)
+
+        val crossClassResult = repository.createOrUpdateExam(
+            title = "Unauthorized Mid Exam",
+            examType = com.example.data.models.ExamType.MID_EXAM,
+            subjectName = "Nazra",
+            classId = unassignedClass.id,
+            academicTerm = "2026-2027",
+            examDate = "2026-11-21",
+            totalMarks = 100.0,
+            passingMarks = 40.0,
+            instructions = "Should be blocked.",
+            createdByAdminName = "Qari Abdullah (Ustadh)",
+            allowedClassIds = setOf(assignedClass.id)
+        )
+        assertTrue(crossClassResult.isFailure)
+        assertTrue(crossClassResult.exceptionOrNull() is SecurityException)
+    }
+
+    @Test
+    fun `parent leave request and teacher review emit targeted cross portal notifications`() = runBlocking {
+        repository.seedInitialDataIfEmpty()
+        val stud = database.studentDao().getAllStudents().first()
+
+        repository.activePortalRole = UserRole.PARENT
+        repository.activeActorName = stud.guardianName
+        val leave = repository.submitLeaveRequest(
+            studentId = stud.id,
+            parentUid = "parent_uid_1",
+            parentName = stud.guardianName,
+            leaveType = "Family Event",
+            fromDate = "2026-11-25",
+            toDate = "2026-11-26",
+            reason = "Out of city with family"
+        ).getOrThrow()
+
+        val afterSubmit = database.notificationDao().getAllNotifications()
+        val submitNotif = afterSubmit.firstOrNull {
+            it.category == com.example.data.models.NotificationCategory.LEAVE_REQUEST &&
+                it.targetStudentId == stud.id &&
+                it.targetRoles == "ADMIN,TEACHER"
+        }
+        assertNotNull(submitNotif)
+        assertEquals(stud.classId, submitNotif!!.targetClassId)
+        assertFalse(submitNotif.isRead)
+
+        repository.activePortalRole = UserRole.TEACHER
+        repository.activeActorName = "Qari Abdullah"
+        repository.reviewLeaveRequest(
+            leaveId = leave.id,
+            approved = true,
+            reviewerName = "Qari Abdullah",
+            reviewerRole = "TEACHER",
+            reviewerRemarks = "Approved, revise Sabqi on return."
+        ).getOrThrow()
+
+        val afterReview = database.notificationDao().getAllNotifications()
+        val reviewNotif = afterReview.firstOrNull {
+            it.category == com.example.data.models.NotificationCategory.LEAVE_REQUEST &&
+                "PARENT" in it.targetRoles &&
+                it.title.contains("Approved", ignoreCase = true)
+        }
+        assertNotNull(reviewNotif)
+        assertEquals(stud.id, reviewNotif!!.targetStudentId)
+
+        repository.markNotificationAsRead(submitNotif.id)
+        assertTrue(database.notificationDao().getAllNotifications().first { it.id == submitNotif.id }.isRead)
+
+        repository.markAllNotificationsAsRead()
+        assertTrue(database.notificationDao().getAllNotifications().all { it.isRead })
+    }
+
+    @Test
+    fun `attendance daily logs and exam marks emit role scoped notifications`() = runBlocking {
+        repository.seedInitialDataIfEmpty()
+        val stud = database.studentDao().getAllStudents().first()
+
+        repository.activePortalRole = UserRole.TEACHER
+        repository.activeActorName = "Qari Abdullah"
+        repository.saveClassAttendance(
+            classId = stud.classId,
+            className = stud.className,
+            date = "2026-11-23",
+            records = mapOf(stud.id to com.example.data.models.AttendanceStatus.PRESENT),
+            remarksMap = emptyMap(),
+            markedByTeacherId = stud.teacherId
+        ).getOrThrow()
+
+        repository.recordQuranProgress(
+            studentId = stud.id,
+            teacherId = stud.teacherId,
+            teacherName = "Qari Abdullah",
+            date = "2026-11-23",
+            surahName = "Surah Yasin",
+            surahNumber = 36,
+            juzNumber = 22,
+            sabaqStart = 1,
+            sabaqEnd = 15,
+            rating = com.example.data.models.QuranProgressRating.EXCELLENT,
+            sabqiSummary = "Surah Fatir",
+            manzilSummary = "Juz 21",
+            mistakesCount = 0,
+            teacherRemarks = "MashaAllah",
+            nextTarget = "Ayat 16-30"
+        ).getOrThrow()
+
+        repository.recordNamazLog(
+            studentId = stud.id,
+            teacherId = stud.teacherId,
+            teacherName = "Qari Abdullah",
+            date = "2026-11-23",
+            prayerName = "Fajr & Zuhr",
+            duaOrSurahTopic = "Masnoon Dua",
+            rating = com.example.data.models.NamazProgressRating.PRACTICED_GOOD,
+            wuduAndPostureNotes = "Complete Wudu",
+            teacherRemarks = "Good",
+            nextTarget = "Masnoon Dua #4"
+        ).getOrThrow()
+
+        repository.recordMadniQaidaLog(
+            studentId = stud.id,
+            teacherId = stud.teacherId,
+            teacherName = "Qari Abdullah",
+            date = "2026-11-23",
+            lessonNumber = 4,
+            lessonTitle = "Harakat",
+            pageNumber = 9,
+            linesCovered = "Lines 1-6",
+            rating = com.example.data.models.QuranProgressRating.GOOD,
+            revisionSummary = "Lesson 3",
+            mistakesCount = 1,
+            teacherRemarks = "Clear Makharij",
+            nextTarget = "Lesson 5"
+        ).getOrThrow()
+
+        val all = database.notificationDao().getAllNotifications()
+        assertTrue(all.any { it.category == com.example.data.models.NotificationCategory.ATTENDANCE && "ADMIN" in it.targetRoles })
+        assertTrue(all.any { it.category == com.example.data.models.NotificationCategory.ATTENDANCE && it.targetRoles == "PARENT" && it.targetStudentId == stud.id })
+        assertTrue(all.any { it.category == com.example.data.models.NotificationCategory.QURAN_LOG && it.targetStudentId == stud.id })
+        assertTrue(all.any { it.category == com.example.data.models.NotificationCategory.NAMAZ_LOG && it.targetStudentId == stud.id })
+        assertTrue(all.any { it.category == com.example.data.models.NotificationCategory.QAIDA_LOG && it.targetStudentId == stud.id })
+    }
+
+    @Test
+    fun `online classes enforce teacher class scope and emit live notifications`() = runBlocking {
+        repository.seedInitialDataIfEmpty()
+        val classes = database.classDao().getAllClasses()
+        assertTrue(classes.size >= 2)
+        val assignedClass = classes[0]
+        val unassignedClass = classes[1]
+
+        // Teacher can schedule online class for assigned class
+        repository.activePortalRole = UserRole.TEACHER
+        repository.activeActorName = "Qari Abdullah"
+        val created = repository.createOrUpdateOnlineClass(
+            title = "Live Afternoon Tajweed Drill",
+            classId = assignedClass.id,
+            platform = com.example.data.models.OnlineClassPlatform.GOOGLE_MEET,
+            meetingLink = "meet.google.com/hqa-test-live",
+            meetingCode = "hqa-test-live",
+            scheduledDate = "2026-11-23",
+            startTime = "04:00 PM",
+            endTime = "05:00 PM",
+            topicDescription = "Makharij practice",
+            status = com.example.data.models.OnlineClassStatus.SCHEDULED,
+            actorName = "Qari Abdullah",
+            actorRole = UserRole.TEACHER,
+            allowedClassIds = setOf(assignedClass.id)
+        ).getOrThrow()
+
+        assertEquals("https://meet.google.com/hqa-test-live", created.meetingLink)
+        assertTrue(created.id in database.onlineClassDao().getAllOnlineClasses().map { it.id })
+
+        // Teacher cannot schedule online class for unassigned class
+        val forbidden = repository.createOrUpdateOnlineClass(
+            title = "Forbidden Class Session",
+            classId = unassignedClass.id,
+            platform = com.example.data.models.OnlineClassPlatform.ZOOM,
+            meetingLink = "https://zoom.us/j/123456",
+            scheduledDate = "2026-11-23",
+            startTime = "06:00 PM",
+            allowedClassIds = setOf(assignedClass.id)
+        )
+        assertTrue(forbidden.isFailure)
+        assertTrue(forbidden.exceptionOrNull() is SecurityException)
+
+        // Going LIVE emits targeted ONLINE_CLASS notification
+        val wentLive = repository.updateOnlineClassStatus(
+            sessionId = created.id,
+            newStatus = com.example.data.models.OnlineClassStatus.LIVE_NOW,
+            allowedClassIds = setOf(assignedClass.id)
+        ).getOrThrow()
+        assertEquals(com.example.data.models.OnlineClassStatus.LIVE_NOW, wentLive.status)
+
+        val notifications = database.notificationDao().getAllNotifications()
+        val liveNotif = notifications.firstOrNull {
+            it.category == com.example.data.models.NotificationCategory.ONLINE_CLASS &&
+                it.title.contains("LIVE Online Class Started", ignoreCase = true) &&
+                it.targetClassId == assignedClass.id
+        }
+        assertNotNull(liveNotif)
+        assertTrue(liveNotif!!.id in repository.locallyEmittedNotificationIds)
+
+        // Deleting online class cleans Room store
+        repository.deleteOnlineClass(created.id, allowedClassIds = setOf(assignedClass.id)).getOrThrow()
+        assertNull(database.onlineClassDao().getOnlineClassById(created.id))
+    }
+
+    @Test
+    fun `posting announcement builds broadcast notification and triggers local callback`() = runBlocking {
+        repository.seedInitialDataIfEmpty()
+        var emittedCallbackCount = 0
+        repository.onLocalNotificationEmitted = { emittedCallbackCount++ }
+
+        repository.activePortalRole = UserRole.ADMIN
+        repository.activeActorName = "Nazim-e-Aala"
+        repository.postAnnouncement(
+            title = "Winter Timings Notice",
+            content = "Academy opens at 7:30 AM sharp starting Monday.",
+            targetRole = "All",
+            priority = "High"
+        )
+
+        val notifs = database.notificationDao().getAllNotifications()
+        val noticeNotif = notifs.firstOrNull {
+            it.category == com.example.data.models.NotificationCategory.ANNOUNCEMENT &&
+                it.title.contains("Winter Timings Notice")
+        }
+        assertNotNull(noticeNotif)
+        assertEquals("ADMIN,TEACHER,PARENT", noticeNotif!!.targetRoles)
+        assertEquals("", noticeNotif.targetClassId)
+        assertEquals("", noticeNotif.targetStudentId)
+        assertTrue(emittedCallbackCount >= 1)
+    }
 }

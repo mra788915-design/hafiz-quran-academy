@@ -23,9 +23,12 @@ import com.example.data.models.*
         Announcement::class,
         ScheduleItem::class,
         AcademyExam::class,
-        ExamMarkRecord::class
+        ExamMarkRecord::class,
+        AcademyNotification::class,
+        OnlineClassSession::class,
+        AcademyHoliday::class
     ],
-    version = 5,
+    version = 8,
     exportSchema = false
 )
 abstract class AcademyDatabase : RoomDatabase() {
@@ -44,6 +47,9 @@ abstract class AcademyDatabase : RoomDatabase() {
     abstract fun scheduleDao(): ScheduleDao
     abstract fun examDao(): ExamDao
     abstract fun examMarkDao(): ExamMarkDao
+    abstract fun notificationDao(): NotificationDao
+    abstract fun onlineClassDao(): OnlineClassDao
+    abstract fun holidayDao(): HolidayDao
     abstract fun userDao(): UserDao
     abstract fun syncCleanupDao(): SyncCleanupDao
 

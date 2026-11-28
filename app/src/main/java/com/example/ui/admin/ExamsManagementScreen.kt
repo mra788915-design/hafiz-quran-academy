@@ -23,7 +23,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.models.*
 import com.example.ui.AcademyViewModel
+import com.example.ui.components.AnimatedPillTabRow
 import com.example.ui.components.EmptyPlaceholderCard
+import com.example.ui.components.PortalTabSpec
 import com.example.ui.components.StatusBadge
 import com.example.util.ExamReportPdfGenerator
 import java.text.SimpleDateFormat
@@ -69,6 +71,7 @@ fun ExamsManagementScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
             if (subTab == 0 && classes.isNotEmpty()) {
                 ExtendedFloatingActionButton(
@@ -88,20 +91,23 @@ fun ExamsManagementScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            TabRow(selectedTabIndex = subTab) {
-                Tab(
-                    selected = subTab == 0,
-                    onClick = { subTab = 0 },
-                    text = { Text("Exams & Marks (${exams.size})", fontSize = 12.sp, maxLines = 1) },
-                    modifier = Modifier.testTag("admin_exams_tab_exams")
-                )
-                Tab(
-                    selected = subTab == 1,
-                    onClick = { subTab = 1 },
-                    text = { Text("Result Cards (PDF)", fontSize = 12.sp, maxLines = 1) },
-                    modifier = Modifier.testTag("admin_exams_tab_results")
-                )
-            }
+            AnimatedPillTabRow(
+                tabs = listOf(
+                    PortalTabSpec(
+                        label = "Exams & Marks",
+                        icon = Icons.Default.Assessment,
+                        testTag = "admin_exams_tab_exams",
+                        badgeCount = exams.size
+                    ),
+                    PortalTabSpec(
+                        label = "Result Cards (PDF)",
+                        icon = Icons.Default.PictureAsPdf,
+                        testTag = "admin_exams_tab_results"
+                    )
+                ),
+                selectedIndex = subTab,
+                onSelectTab = { subTab = it }
+            )
 
             if (subTab == 0) {
                 // Type & Class Filters
@@ -808,7 +814,7 @@ fun StudentExamMarkRowCard(
 }
 
 @Composable
-private fun CreateOrEditExamDialog(
+fun CreateOrEditExamDialog(
     classes: List<AcademyClass>,
     existingExam: AcademyExam?,
     onDismiss: () -> Unit,

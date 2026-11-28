@@ -515,6 +515,78 @@ interface ExamMarkDao {
 }
 
 @Dao
+interface NotificationDao {
+    @Query("SELECT * FROM notifications ORDER BY createdAt DESC LIMIT 120")
+    fun getAllNotificationsFlow(): Flow<List<AcademyNotification>>
+
+    @Query("SELECT * FROM notifications ORDER BY createdAt DESC LIMIT 120")
+    suspend fun getAllNotifications(): List<AcademyNotification>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNotification(notification: AcademyNotification)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNotifications(notifications: List<AcademyNotification>)
+
+    @Query("UPDATE notifications SET isRead = 1 WHERE id = :id")
+    suspend fun markAsRead(id: String)
+
+    @Query("UPDATE notifications SET isRead = 1")
+    suspend fun markAllAsRead()
+}
+
+@Dao
+interface OnlineClassDao {
+    @Query("SELECT * FROM online_classes ORDER BY CASE WHEN status = 'LIVE_NOW' THEN 0 WHEN status = 'SCHEDULED' THEN 1 ELSE 2 END, scheduledDate DESC, createdAt DESC")
+    fun getAllOnlineClassesFlow(): Flow<List<OnlineClassSession>>
+
+    @Query("SELECT * FROM online_classes ORDER BY createdAt DESC")
+    suspend fun getAllOnlineClasses(): List<OnlineClassSession>
+
+    @Query("SELECT * FROM online_classes WHERE classId = :classId ORDER BY CASE WHEN status = 'LIVE_NOW' THEN 0 WHEN status = 'SCHEDULED' THEN 1 ELSE 2 END, scheduledDate DESC, createdAt DESC")
+    fun getOnlineClassesByClassFlow(classId: String): Flow<List<OnlineClassSession>>
+
+    @Query("SELECT * FROM online_classes WHERE id = :id LIMIT 1")
+    suspend fun getOnlineClassById(id: String): OnlineClassSession?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOnlineClass(session: OnlineClassSession)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOnlineClasses(sessions: List<OnlineClassSession>)
+
+    @Query("DELETE FROM online_classes WHERE id = :id")
+    suspend fun deleteOnlineClassById(id: String)
+
+    @Query("DELETE FROM online_classes WHERE classId = :classId")
+    suspend fun deleteOnlineClassesByClassId(classId: String)
+}
+
+@Dao
+interface HolidayDao {
+    @Query("SELECT * FROM holidays ORDER BY date DESC, createdAt DESC")
+    fun getAllHolidaysFlow(): Flow<List<AcademyHoliday>>
+
+    @Query("SELECT * FROM holidays ORDER BY date DESC, createdAt DESC")
+    suspend fun getAllHolidays(): List<AcademyHoliday>
+
+    @Query("SELECT * FROM holidays WHERE id = :id LIMIT 1")
+    suspend fun getHolidayById(id: String): AcademyHoliday?
+
+    @Query("SELECT * FROM holidays WHERE date = :date LIMIT 1")
+    suspend fun getHolidayByDate(date: String): AcademyHoliday?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertHoliday(holiday: AcademyHoliday)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertHolidays(holidays: List<AcademyHoliday>)
+
+    @Query("DELETE FROM holidays WHERE id = :id")
+    suspend fun deleteHolidayById(id: String)
+}
+
+@Dao
 interface SyncCleanupDao {
     @Query("DELETE FROM students")
     suspend fun clearAllStudents()
@@ -557,5 +629,13 @@ interface SyncCleanupDao {
 
     @Query("DELETE FROM exam_marks")
     suspend fun clearAllExamMarks()
-}
 
+    @Query("DELETE FROM notifications")
+    suspend fun clearAllNotifications()
+
+    @Query("DELETE FROM online_classes")
+    suspend fun clearAllOnlineClasses()
+
+    @Query("DELETE FROM holidays")
+    suspend fun clearAllHolidays()
+}

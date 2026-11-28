@@ -14,6 +14,7 @@ import com.example.data.remote.CloudUserProfile
 import com.example.data.remote.FirestoreCloudRepository
 import com.example.data.repository.AcademyRepository
 import com.example.ui.auth.AppEditionConfig
+import com.example.util.AcademyNotificationHelper
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -61,6 +62,7 @@ data class DashboardMetrics(
 )
 
 class AcademyViewModel(
+    private val appContext: Context,
     val repository: AcademyRepository,
     private val cloudRepository: FirestoreCloudRepository,
     private val localDb: AcademyDatabase,
@@ -113,6 +115,67 @@ class AcademyViewModel(
     val examMarks: Flow<List<ExamMarkRecord>> = repository.allExamMarks
     val allAttendance: Flow<List<AttendanceRecord>> = repository.allAttendance
     val allUserAccounts: Flow<List<UserAccount>> = repository.allUsers
+    val onlineClasses: Flow<List<OnlineClassSession>> = repository.allOnlineClasses
+    val holidays: Flow<List<AcademyHoliday>> = repository.allHolidays
+
+    private val readPrefsKey = "read_notification_ids_$firebaseUid"
+    private val seenPrefsKey = "seen_notification_ids_$firebaseUid"
+    private val localEmittedPrefsKey = "local_emitted_ids_$firebaseUid"
+    private val _readNotificationIds = MutableStateFlow(loadPrefsIdSet(readPrefsKey))
+    private val seenNotificationIds = Collections.synchronizedSet(loadPrefsIdSet(seenPrefsKey).toMutableSet())
+    @Volatile
+    private var sessionActivatedAtMillis: Long = System.currentTimeMillis()
+
+    val notifications: StateFlow<List<AcademyNotification>> = combine(
+        repository.allNotifications,
+        _currentUser,
+        classes,
+        _readNotificationIds
+    ) { allNotifs, user, classList, readIds ->
+        if (!user.isAuthenticated) {
+            emptyList()
+        } else {
+            val teacherClassIds = if (user.role == UserRole.TEACHER) {
+                (user.assignedClassIds + classList.filter { cls ->
+                    !user.teacherId.isNullOrBlank() && cls.assignedTeacherId == user.teacherId
+                }.map { it.id }).toSet()
+            } else {
+                emptySet()
+            }
+            allNotifs.filter { n ->
+                val targetRoles = n.targetRoles.split(",")
+                    .map { it.trim().uppercase(Locale.US) }
+                    .filter { it.isNotBlank() }
+                if (user.role.name !in targetRoles) {
+                    false
+                } else {
+                    when (user.role) {
+                        UserRole.ADMIN -> true
+                        UserRole.TEACHER -> {
+                            (n.targetClassId.isNotBlank() && n.targetClassId in teacherClassIds) ||
+                                (n.targetTeacherId.isNotBlank() && !user.teacherId.isNullOrBlank() && n.targetTeacherId == user.teacherId) ||
+                                (n.targetClassId.isBlank() && n.targetTeacherId.isBlank() && n.targetStudentId.isBlank())
+                        }
+                        UserRole.PARENT -> {
+                            (n.targetStudentId.isNotBlank() && n.targetStudentId in user.linkedStudentIds) ||
+                                (n.targetClassId.isBlank() && n.targetTeacherId.isBlank() && n.targetStudentId.isBlank())
+                        }
+                    }
+                }
+            }.map { n ->
+                val isActorSelf = n.id in repository.locallyEmittedNotificationIds
+                val resolvedRead = n.isRead || (n.id in readIds) || isActorSelf
+                if (resolvedRead != n.isRead) n.copy(isRead = resolvedRead) else n
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val unreadNotificationsCount: StateFlow<Int> = notifications
+        .map { list -> list.count { !it.isRead } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    private val _incomingSystemNotification = MutableSharedFlow<AcademyNotification>(extraBufferCapacity = 32)
+    val incomingSystemNotification = _incomingSystemNotification.asSharedFlow()
 
     val dashboardMetrics: StateFlow<DashboardMetrics> = combine(
         combine(students, teachers, classes) { s, t, c -> Triple(s, t, c) },
@@ -164,6 +227,10 @@ class AcademyViewModel(
 
     init {
         repository.activeCloudUid = firebaseUid
+        repository.locallyEmittedNotificationIds.addAll(loadPrefsIdSet(localEmittedPrefsKey))
+        repository.onLocalNotificationEmitted = { _ ->
+            savePrefsIdSet(localEmittedPrefsKey, repository.locallyEmittedNotificationIds.toSet())
+        }
         val editionRole = AppEditionConfig.ACTIVE_EDITION.prelockedRole
         val savedLockedRole = if (editionRole != null) {
             editionRole
@@ -199,6 +266,206 @@ class AcademyViewModel(
                 }
             } finally {
                 _isRestoringCloudSession.value = false
+            }
+        }
+
+        // Watch newly arriving remote notifications for live Android tray + in-app alert banners
+        viewModelScope.launch {
+            combine(notifications, _isCloudSyncActive, _currentUser) { list, syncActive, user ->
+                Triple(list, syncActive, user)
+            }.collect { (list, syncActive, user) ->
+                if (!syncActive || !user.isAuthenticated) return@collect
+                val sevenDaysCutoff = System.currentTimeMillis() - 7L * 24L * 3600_000L
+                val newlyArrived = list.filter { n ->
+                    !n.isRead &&
+                        n.id !in repository.locallyEmittedNotificationIds &&
+                        n.id !in seenNotificationIds &&
+                        n.createdAt >= sevenDaysCutoff
+                }
+                if (newlyArrived.isNotEmpty()) {
+                    newlyArrived.take(6).reversed().forEach { n ->
+                        AcademyNotificationHelper.showSystemNotification(appContext, n)
+                        _incomingSystemNotification.tryEmit(n)
+                    }
+                    seenNotificationIds.addAll(newlyArrived.map { it.id })
+                    savePrefsIdSet(seenPrefsKey, seenNotificationIds.toSet())
+                }
+            }
+        }
+
+        // Watch approaching & today's deadlines for Parents (Fee Due Date, Exams, Leave Expiry, Holidays, Online Classes)
+        viewModelScope.launch {
+            val deadlinePrefsKey = "parent_deadline_alerts_$firebaseUid"
+            val sentDeadlineKeys = Collections.synchronizedSet(loadPrefsIdSet(deadlinePrefsKey).toMutableSet())
+            val dateRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+
+            combine(
+                combine(_currentUser, _isCloudSyncActive, students) { u, sync, s -> Triple(u, sync, s) },
+                combine(challans, exams, leaveRequestsList) { ch, ex, lv -> Triple(ch, ex, lv) },
+                combine(holidays, onlineClasses) { h, oc -> h to oc }
+            ) { userGroup, academicGroup, scheduleGroup ->
+                Triple(userGroup, academicGroup, scheduleGroup)
+            }.collectLatest { (userGroup, academicGroup, scheduleGroup) ->
+                val (user, syncActive, studList) = userGroup
+                if (!syncActive || !user.isAuthenticated || user.role != UserRole.PARENT) return@collectLatest
+
+                val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                val todayCal = Calendar.getInstance()
+                val todayStr = fmt.format(todayCal.time)
+                val tomorrowCal = (todayCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+                val tomorrowStr = fmt.format(tomorrowCal.time)
+
+                val linkedIds = user.linkedStudentIds.toSet()
+                val linkedStudents = studList.filter { it.id in linkedIds }
+                val childClassIds = linkedStudents.map { it.classId }.filter { it.isNotBlank() }.toSet()
+
+                val alertsToFire = mutableListOf<Pair<String, AcademyNotification>>()
+
+                fun enqueueIfNew(
+                    dedupeKey: String,
+                    title: String,
+                    message: String,
+                    category: NotificationCategory,
+                    targetStudentId: String = "",
+                    targetClassId: String = ""
+                ) {
+                    if (dedupeKey in sentDeadlineKeys) return
+                    val notifId = "dl_${dedupeKey.hashCode().toUInt()}"
+                    alertsToFire += dedupeKey to AcademyNotification(
+                        id = notifId,
+                        title = title,
+                        message = message,
+                        category = category,
+                        targetRoles = "PARENT",
+                        targetStudentId = targetStudentId,
+                        targetClassId = targetClassId,
+                        actorRole = "SYSTEM",
+                        actorName = "Deadline Reminder",
+                        actorUid = firebaseUid,
+                        isRead = false,
+                        createdAt = System.currentTimeMillis()
+                    )
+                }
+
+                // 1. Fee Challan Last Dates
+                academicGroup.first
+                    .filter { it.studentId in linkedIds && it.remainingBalance > 0.0 && it.status != ChallanStatus.PAID && it.status != ChallanStatus.CANCELLED }
+                    .forEach { ch ->
+                        val due = ch.dueDate.trim()
+                        if (!dateRegex.matches(due)) return@forEach
+                        val amtText = "Rs. ${ch.remainingBalance.toInt()}"
+                        when {
+                            due == todayStr -> enqueueIfNew(
+                                dedupeKey = "fee_${ch.id}_${due}_today",
+                                title = "Last Date Today: Fee Challan #${ch.challanNumber}",
+                                message = "${ch.studentName}'s fee ($amtText) for ${ch.billingMonth} ${ch.billingYear} is due TODAY ($due).",
+                                category = NotificationCategory.FEE_CHALLAN,
+                                targetStudentId = ch.studentId,
+                                targetClassId = ch.classId
+                            )
+                            due == tomorrowStr -> enqueueIfNew(
+                                dedupeKey = "fee_${ch.id}_${due}_tomorrow",
+                                title = "Fee Due Tomorrow: ${ch.studentName}",
+                                message = "Last date for Challan #${ch.challanNumber} ($amtText) is TOMORROW ($due). Pay via JazzCash/EasyPaisa QR.",
+                                category = NotificationCategory.FEE_CHALLAN,
+                                targetStudentId = ch.studentId,
+                                targetClassId = ch.classId
+                            )
+                            due < todayStr -> enqueueIfNew(
+                                dedupeKey = "fee_${ch.id}_${todayStr}_overdue",
+                                title = "Overdue Fee Alert: ${ch.studentName}",
+                                message = "Challan #${ch.challanNumber} ($amtText) due date ($due) has passed. Please clear dues promptly.",
+                                category = NotificationCategory.FEE_CHALLAN,
+                                targetStudentId = ch.studentId,
+                                targetClassId = ch.classId
+                            )
+                        }
+                    }
+
+                // 2. Child's Exam Dates
+                academicGroup.second
+                    .filter { it.classId in childClassIds }
+                    .forEach { ex ->
+                        val exDate = ex.examDate.trim()
+                        if (!dateRegex.matches(exDate)) return@forEach
+                        when (exDate) {
+                            todayStr -> enqueueIfNew(
+                                dedupeKey = "exam_${ex.id}_${exDate}_today",
+                                title = "Exam Today: ${ex.title}",
+                                message = "${ex.className} • ${ex.subjectName} exam is scheduled TODAY ($exDate).",
+                                category = NotificationCategory.EXAM,
+                                targetClassId = ex.classId
+                            )
+                            tomorrowStr -> enqueueIfNew(
+                                dedupeKey = "exam_${ex.id}_${exDate}_tomorrow",
+                                title = "Exam Tomorrow: ${ex.title}",
+                                message = "Last day of preparation — ${ex.className} (${ex.subjectName}) exam is TOMORROW ($exDate).",
+                                category = NotificationCategory.EXAM,
+                                targetClassId = ex.classId
+                            )
+                        }
+                    }
+
+                // 3. Approved Leave Last Day Reminder
+                academicGroup.third
+                    .filter { it.studentId in linkedIds && it.status == ApprovalStatus.APPROVED }
+                    .forEach { lv ->
+                        val end = lv.toDate.trim()
+                        if (end == todayStr) {
+                            enqueueIfNew(
+                                dedupeKey = "leave_${lv.id}_${end}_lastday",
+                                title = "Approved Leave Ends Today: ${lv.studentName}",
+                                message = "${lv.studentName}'s approved ${lv.leaveType} ends TODAY ($end). Regular class resumes next Academy day.",
+                                category = NotificationCategory.LEAVE_REQUEST,
+                                targetStudentId = lv.studentId,
+                                targetClassId = lv.classId
+                            )
+                        }
+                    }
+
+                // 4. Academy Holidays (Today / Tomorrow)
+                scheduleGroup.first.forEach { hol ->
+                    when (hol.date.trim()) {
+                        todayStr -> enqueueIfNew(
+                            dedupeKey = "hol_${hol.id}_${hol.date}_today",
+                            title = "Academy Holiday Today: ${hol.title}",
+                            message = hol.reason,
+                            category = NotificationCategory.ANNOUNCEMENT
+                        )
+                        tomorrowStr -> enqueueIfNew(
+                            dedupeKey = "hol_${hol.id}_${hol.date}_tomorrow",
+                            title = "Holiday Tomorrow: ${hol.title} (${hol.date})",
+                            message = hol.reason,
+                            category = NotificationCategory.ANNOUNCEMENT
+                        )
+                    }
+                }
+
+                // 5. Today's Scheduled Online Class Reminder
+                scheduleGroup.second
+                    .filter { it.classId in childClassIds && it.scheduledDate.trim() == todayStr && it.status == OnlineClassStatus.SCHEDULED }
+                    .forEach { oc ->
+                        enqueueIfNew(
+                            dedupeKey = "oc_${oc.id}_${todayStr}_today",
+                            title = "Online Class Today: ${oc.title}",
+                            message = "${oc.className} live session at ${oc.startTime} (${oc.platform.displayLabel}).",
+                            category = NotificationCategory.ONLINE_CLASS,
+                            targetClassId = oc.classId
+                        )
+                    }
+
+                if (alertsToFire.isNotEmpty()) {
+                    val newNotifs = alertsToFire.map { it.second }
+                    seenNotificationIds.addAll(newNotifs.map { it.id })
+                    savePrefsIdSet(seenPrefsKey, seenNotificationIds.toSet())
+                    localDb.notificationDao().insertNotifications(newNotifs)
+                    alertsToFire.take(4).forEach { (_, notif) ->
+                        AcademyNotificationHelper.showSystemNotification(appContext, notif)
+                        _incomingSystemNotification.tryEmit(notif)
+                    }
+                    sentDeadlineKeys.addAll(alertsToFire.map { it.first })
+                    savePrefsIdSet(deadlinePrefsKey, sentDeadlineKeys.toSet())
+                }
             }
         }
     }
@@ -254,6 +521,10 @@ class AcademyViewModel(
         if (lockDevice) {
             lockDeviceToPortal(profile.role)
         }
+        sessionActivatedAtMillis = System.currentTimeMillis()
+        repository.activeCloudUid = firebaseUid
+        repository.activePortalRole = profile.role
+        repository.activeActorName = profile.displayName
         _currentUser.value = UserSession(
             userId = profile.userId,
             role = profile.role,
@@ -266,6 +537,14 @@ class AcademyViewModel(
             isAuthenticated = true
         )
         _portalState.value = appStateForRole(profile.role)
+        prefs.edit()
+            .putString("bg_sync_role_$firebaseUid", profile.role.name)
+            .putString("bg_sync_display_name_$firebaseUid", profile.displayName)
+            .putString("bg_sync_teacher_id_$firebaseUid", profile.teacherId)
+            .putStringSet("bg_sync_class_ids_$firebaseUid", profile.assignedClassIds.toSet())
+            .putStringSet("bg_sync_student_ids_$firebaseUid", profile.linkedStudentIds.toSet())
+            .apply()
+        AcademyNotificationHelper.scheduleBackgroundNotificationSync(appContext)
         startRealtimeSync(profile)
     }
 
@@ -289,6 +568,11 @@ class AcademyViewModel(
                     onProfileUpdated = { updatedProfile ->
                         val classesChanged = updatedProfile.assignedClassIds != _currentUser.value.assignedClassIds
                         val studentsChanged = updatedProfile.linkedStudentIds != _currentUser.value.linkedStudentIds
+                        prefs.edit()
+                            .putString("bg_sync_display_name_$firebaseUid", updatedProfile.displayName)
+                            .putStringSet("bg_sync_class_ids_$firebaseUid", updatedProfile.assignedClassIds.toSet())
+                            .putStringSet("bg_sync_student_ids_$firebaseUid", updatedProfile.linkedStudentIds.toSet())
+                            .apply()
                         _currentUser.update { curr ->
                             curr.copy(
                                 name = updatedProfile.displayName,
@@ -376,7 +660,17 @@ class AcademyViewModel(
         syncJob?.cancel()
         _isCloudSyncActive.value = false
         val previousRole = _currentUser.value.role
-        prefs.edit().remove("active_username").apply()
+        repository.activePortalRole = UserRole.ADMIN
+        repository.activeActorName = "Academy Administration"
+        prefs.edit()
+            .remove("active_username")
+            .remove("bg_sync_role_$firebaseUid")
+            .remove("bg_sync_display_name_$firebaseUid")
+            .remove("bg_sync_teacher_id_$firebaseUid")
+            .remove("bg_sync_class_ids_$firebaseUid")
+            .remove("bg_sync_student_ids_$firebaseUid")
+            .apply()
+        AcademyNotificationHelper.cancelBackgroundNotificationSync(appContext)
         _currentUser.value = UserSession(
             role = previousRole,
             name = "Unauthenticated",
@@ -394,6 +688,54 @@ class AcademyViewModel(
             cloudRepository.clearCloudSession(firebaseUid)
             _snackbarMessage.emit("Logged out safely.")
         }
+    }
+
+    fun sendTestMobileNotification() {
+        val user = _currentUser.value
+        val testNotif = AcademyNotification(
+            id = "test_mobile_${System.currentTimeMillis()}",
+            title = "Hafiz Quran Academy • Mobile Notification Active",
+            message = "Assalamu Alaikum ${user.name}! Live mobile status-bar & lock-screen alerts are active on this device.",
+            category = NotificationCategory.ANNOUNCEMENT,
+            targetRoles = user.role.name,
+            actorName = "System Check",
+            actorRole = user.role.name,
+            actorUid = firebaseUid,
+            createdAt = System.currentTimeMillis()
+        )
+        AcademyNotificationHelper.showSystemNotification(appContext, testNotif)
+        viewModelScope.launch {
+            _snackbarMessage.emit("Test mobile notification sent to your phone status bar!")
+        }
+    }
+
+    fun markNotificationRead(notificationId: String) {
+        val updated = (_readNotificationIds.value + notificationId).toSet()
+        _readNotificationIds.value = updated
+        savePrefsIdSet(readPrefsKey, updated)
+        viewModelScope.launch {
+            repository.markNotificationAsRead(notificationId)
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        val allIds = notifications.value.map { it.id }.toSet()
+        val updated = (_readNotificationIds.value + allIds).toSet()
+        _readNotificationIds.value = updated
+        savePrefsIdSet(readPrefsKey, updated)
+        viewModelScope.launch {
+            repository.markAllNotificationsAsRead()
+        }
+    }
+
+    private fun loadPrefsIdSet(key: String): Set<String> {
+        return prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+    }
+
+    private fun savePrefsIdSet(key: String, ids: Set<String>) {
+        // Keep up to 300 most recent entries to keep SharedPreferences compact
+        val bounded = if (ids.size > 300) ids.toList().takeLast(300).toSet() else ids
+        prefs.edit().putStringSet(key, bounded).apply()
     }
 
     /**
@@ -1076,13 +1418,25 @@ class AcademyViewModel(
         onSuccess: (AcademyExam) -> Unit = {}
     ) {
         val user = _currentUser.value
-        if (!user.isAuthenticated || user.role != UserRole.ADMIN) {
+        if (!user.isAuthenticated || (user.role != UserRole.ADMIN && user.role != UserRole.TEACHER)) {
             viewModelScope.launch {
-                _snackbarMessage.emit("Only Admin can create or edit exams.")
+                _snackbarMessage.emit("Only Admin or Assigned Teacher can create or edit exams.")
             }
             return
         }
         viewModelScope.launch {
+            val allowedClassIds: Set<String>? = if (user.role == UserRole.TEACHER) {
+                val dbAssignedIds = localDb.classDao().getAllClasses()
+                    .filter { cls ->
+                        (user.teacherId != null && cls.assignedTeacherId == user.teacherId) ||
+                            cls.id in user.assignedClassIds
+                    }
+                    .map { it.id }
+                (dbAssignedIds + user.assignedClassIds).toSet()
+            } else {
+                null
+            }
+            val creatorLabel = if (user.role == UserRole.TEACHER) "${user.name} (Ustadh)" else user.name
             repository.createOrUpdateExam(
                 existingId = existingId,
                 title = title,
@@ -1094,7 +1448,8 @@ class AcademyViewModel(
                 totalMarks = totalMarks,
                 passingMarks = passingMarks,
                 instructions = instructions,
-                createdByAdminName = user.name
+                createdByAdminName = creatorLabel,
+                allowedClassIds = allowedClassIds
             ).onSuccess { exam ->
                 _snackbarMessage.emit("Exam saved & synced: ${exam.title}")
                 onSuccess(exam)
@@ -1413,6 +1768,211 @@ class AcademyViewModel(
         }
     }
 
+    // --- Academy Holidays ---
+    fun saveAcademyHoliday(
+        existingId: String? = null,
+        date: String,
+        title: String,
+        reason: String,
+        holidayType: HolidayType = HolidayType.ACADEMY_BREAK,
+        onSuccess: (AcademyHoliday) -> Unit = {}
+    ) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || user.role != UserRole.ADMIN) {
+            viewModelScope.launch {
+                _snackbarMessage.emit("Only Admin can declare or edit Academy Holidays.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            repository.saveAcademyHoliday(
+                existingId = existingId,
+                date = date,
+                title = title,
+                reason = reason,
+                holidayType = holidayType,
+                createdByName = user.name
+            ).onSuccess { holiday ->
+                val verb = if (existingId == null) "Holiday announced" else "Holiday updated"
+                _snackbarMessage.emit("$verb: ${holiday.title} (${holiday.date})")
+                onSuccess(holiday)
+            }.onFailure { err ->
+                _snackbarMessage.emit("Holiday error: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    fun deleteAcademyHoliday(holidayId: String) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || user.role != UserRole.ADMIN) {
+            viewModelScope.launch {
+                _snackbarMessage.emit("Only Admin can remove Academy Holidays.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            repository.deleteAcademyHoliday(holidayId)
+                .onSuccess { title ->
+                    _snackbarMessage.emit("Holiday removed: $title")
+                }
+                .onFailure { err ->
+                    _snackbarMessage.emit("Error removing holiday: ${err.localizedMessage}")
+                }
+        }
+    }
+
+    // --- Online Classes Management ---
+    fun createOrUpdateOnlineClass(
+        existingId: String? = null,
+        title: String,
+        classId: String,
+        platform: OnlineClassPlatform,
+        meetingLink: String,
+        meetingCode: String,
+        scheduledDate: String,
+        startTime: String,
+        endTime: String,
+        topicDescription: String,
+        status: OnlineClassStatus,
+        onSuccess: (OnlineClassSession) -> Unit = {}
+    ) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || (user.role != UserRole.ADMIN && user.role != UserRole.TEACHER)) {
+            viewModelScope.launch {
+                _snackbarMessage.emit("Only Admin or Assigned Teacher can schedule online classes.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            val allowedClassIds: Set<String>? = if (user.role == UserRole.TEACHER) {
+                val dbAssignedIds = localDb.classDao().getAllClasses()
+                    .filter { cls ->
+                        (user.teacherId != null && cls.assignedTeacherId == user.teacherId) ||
+                            cls.id in user.assignedClassIds
+                    }
+                    .map { it.id }
+                (dbAssignedIds + user.assignedClassIds).toSet()
+            } else {
+                null
+            }
+            repository.createOrUpdateOnlineClass(
+                existingId = existingId,
+                title = title,
+                classId = classId,
+                platform = platform,
+                meetingLink = meetingLink,
+                meetingCode = meetingCode,
+                scheduledDate = scheduledDate,
+                startTime = startTime,
+                endTime = endTime,
+                topicDescription = topicDescription,
+                status = status,
+                actorName = user.name,
+                actorRole = user.role,
+                allowedClassIds = allowedClassIds
+            ).onSuccess { session ->
+                val statusTag = if (session.status == OnlineClassStatus.LIVE_NOW) "LIVE NOW" else "Scheduled"
+                _snackbarMessage.emit("Online Class $statusTag & Parents Notified: ${session.title}")
+                onSuccess(session)
+            }.onFailure { err ->
+                _snackbarMessage.emit("Online class error: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    fun setOnlineClassStatus(sessionId: String, newStatus: OnlineClassStatus) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || (user.role != UserRole.ADMIN && user.role != UserRole.TEACHER)) {
+            viewModelScope.launch {
+                _snackbarMessage.emit("Only Admin or Assigned Teacher can update online class status.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            val allowedClassIds: Set<String>? = if (user.role == UserRole.TEACHER) {
+                val dbAssignedIds = localDb.classDao().getAllClasses()
+                    .filter { cls ->
+                        (user.teacherId != null && cls.assignedTeacherId == user.teacherId) ||
+                            cls.id in user.assignedClassIds
+                    }
+                    .map { it.id }
+                (dbAssignedIds + user.assignedClassIds).toSet()
+            } else {
+                null
+            }
+            repository.updateOnlineClassStatus(sessionId, newStatus, allowedClassIds)
+                .onSuccess { session ->
+                    val label = when (session.status) {
+                        OnlineClassStatus.LIVE_NOW -> "LIVE NOW — Parents Notified!"
+                        OnlineClassStatus.COMPLETED -> "Marked Completed"
+                        OnlineClassStatus.CANCELLED -> "Cancelled & Notified"
+                        OnlineClassStatus.SCHEDULED -> "Set to Scheduled"
+                    }
+                    _snackbarMessage.emit("${session.title}: $label")
+                }
+                .onFailure { err ->
+                    _snackbarMessage.emit("Status update failed: ${err.localizedMessage}")
+                }
+        }
+    }
+
+    fun deleteOnlineClass(sessionId: String) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || (user.role != UserRole.ADMIN && user.role != UserRole.TEACHER)) {
+            viewModelScope.launch {
+                _snackbarMessage.emit("Unauthorized action.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            val allowedClassIds: Set<String>? = if (user.role == UserRole.TEACHER) {
+                val dbAssignedIds = localDb.classDao().getAllClasses()
+                    .filter { cls ->
+                        (user.teacherId != null && cls.assignedTeacherId == user.teacherId) ||
+                            cls.id in user.assignedClassIds
+                    }
+                    .map { it.id }
+                (dbAssignedIds + user.assignedClassIds).toSet()
+            } else {
+                null
+            }
+            repository.deleteOnlineClass(sessionId, allowedClassIds)
+                .onSuccess { title ->
+                    _snackbarMessage.emit("Online class removed: $title")
+                }
+                .onFailure { err ->
+                    _snackbarMessage.emit("Error removing online class: ${err.localizedMessage}")
+                }
+        }
+    }
+
+    val cloudRepo: FirestoreCloudRepository
+        get() = cloudRepository
+
+    fun markLiveRoomStudentsPresent(
+        classId: String,
+        studentIds: List<String>
+    ) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || (user.role != UserRole.ADMIN && user.role != UserRole.TEACHER)) {
+            viewModelScope.launch {
+                _snackbarMessage.emit("Only Admin or Teacher can mark classroom attendance.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            repository.markLiveRoomStudentsPresent(
+                classId = classId,
+                studentIds = studentIds,
+                markedByTeacherId = user.teacherId ?: user.userId
+            ).onSuccess { count ->
+                _snackbarMessage.emit("Marked $count Halaqah student(s) PRESENT from Live Room!")
+            }.onFailure { err ->
+                _snackbarMessage.emit("Attendance update failed: ${err.localizedMessage}")
+            }
+        }
+    }
+
     override fun onCleared() {
         syncJob?.cancel()
         super.onCleared()
@@ -1434,6 +1994,7 @@ class AcademyViewModel(
                 }
                 val prefs = app.getSharedPreferences("hqa_single_portal_lock", Context.MODE_PRIVATE)
                 AcademyViewModel(
+                    appContext = app.applicationContext,
                     repository = repository,
                     cloudRepository = cloudRepo,
                     localDb = localDb,

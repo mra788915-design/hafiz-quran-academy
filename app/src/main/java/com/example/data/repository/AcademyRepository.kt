@@ -16,6 +16,8 @@ class AcademyRepository(
 ) {
 
     var activeCloudUid: String? = null
+    var activePortalRole: UserRole = UserRole.ADMIN
+    var activeActorName: String = "Academy Administration"
 
     private val studentDao = database.studentDao()
     private val teacherDao = database.teacherDao()
@@ -32,7 +34,13 @@ class AcademyRepository(
     private val scheduleDao = database.scheduleDao()
     private val examDao = database.examDao()
     private val examMarkDao = database.examMarkDao()
+    private val notificationDao = database.notificationDao()
+    private val onlineClassDao = database.onlineClassDao()
+    private val holidayDao = database.holidayDao()
     private val userDao = database.userDao()
+
+    var onLocalNotificationEmitted: ((AcademyNotification) -> Unit)? = null
+    val locallyEmittedNotificationIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
     var settings: AcademySettings = AcademySettings()
         private set
@@ -52,7 +60,10 @@ class AcademyRepository(
     val allLeaveRequests: Flow<List<LeaveRequest>> = leaveRequestDao.getAllLeaveRequestsFlow()
     val allExams: Flow<List<AcademyExam>> = examDao.getAllExamsFlow()
     val allExamMarks: Flow<List<ExamMarkRecord>> = examMarkDao.getAllMarksFlow()
+    val allNotifications: Flow<List<AcademyNotification>> = notificationDao.getAllNotificationsFlow()
+    val allOnlineClasses: Flow<List<OnlineClassSession>> = onlineClassDao.getAllOnlineClassesFlow()
     val allAttendance: Flow<List<AttendanceRecord>> = attendanceDao.getAllAttendanceFlow()
+    val allHolidays: Flow<List<AcademyHoliday>> = holidayDao.getAllHolidaysFlow()
     val allUsers: Flow<List<UserAccount>> = userDao.getAllUsersFlow()
 
     fun getStudentsByClass(classId: String): Flow<List<Student>> = studentDao.getStudentsByClassFlow(classId)
@@ -81,6 +92,8 @@ class AcademyRepository(
         feePaymentDao.getPaymentsByChallanFlow(challanId)
     fun getScheduleByClass(classId: String): Flow<List<ScheduleItem>> =
         scheduleDao.getScheduleByClassFlow(classId)
+    fun getOnlineClassesByClass(classId: String): Flow<List<OnlineClassSession>> =
+        onlineClassDao.getOnlineClassesByClassFlow(classId)
 
     private fun currentCloudUid(): String? =
         activeCloudUid?.takeIf { it.isNotBlank() && cloudRepo != null }
@@ -88,6 +101,49 @@ class AcademyRepository(
     private suspend fun resolveAdminUidOrNull(): String? {
         val uid = currentCloudUid() ?: return null
         return cloudRepo?.resolveAcademyAdminUid(uid)
+    }
+
+    suspend fun markNotificationAsRead(notificationId: String) = withContext(Dispatchers.IO) {
+        notificationDao.markAsRead(notificationId)
+    }
+
+    suspend fun markAllNotificationsAsRead() = withContext(Dispatchers.IO) {
+        notificationDao.markAllAsRead()
+    }
+
+    private suspend fun emitNotification(
+        title: String,
+        message: String,
+        category: NotificationCategory,
+        targetRoles: String,
+        targetStudentId: String = "",
+        targetClassId: String = "",
+        targetTeacherId: String = "",
+        actorRoleOverride: UserRole = activePortalRole,
+        actorNameOverride: String = activeActorName
+    ) {
+        val uid = currentCloudUid()
+        val notification = AcademyNotification(
+            id = FirestoreCloudMappers.sanitizeId("notif_${UUID.randomUUID().toString().take(12)}"),
+            title = title.trim().take(150).ifBlank { category.displayLabel },
+            message = message.trim().take(600).ifBlank { "Academy update" },
+            category = category,
+            targetRoles = targetRoles,
+            targetStudentId = targetStudentId.trim(),
+            targetClassId = targetClassId.trim(),
+            targetTeacherId = targetTeacherId.trim(),
+            actorRole = actorRoleOverride.name,
+            actorName = actorNameOverride.trim().ifBlank { actorRoleOverride.name },
+            actorUid = uid ?: "local",
+            isRead = false,
+            createdAt = System.currentTimeMillis()
+        )
+        locallyEmittedNotificationIds.add(notification.id)
+        onLocalNotificationEmitted?.invoke(notification)
+        runCatching { notificationDao.insertNotification(notification) }
+        if (uid != null) {
+            runCatching { cloudRepo?.publishNotificationCloud(notification, uid) }
+        }
     }
 
     // --- Strict Role-Isolated Portal Authentication (Local Fallback / Unit Tests) ---
@@ -597,6 +653,16 @@ class AcademyRepository(
                 }
             }
 
+            emitNotification(
+                title = "New Student Admitted • ${student.fullName}",
+                message = "${student.fullName} (${student.admissionNumber}) enrolled in ${student.className}.",
+                category = NotificationCategory.GENERAL,
+                targetRoles = "ADMIN,TEACHER,PARENT",
+                targetStudentId = student.id,
+                targetClassId = student.classId,
+                targetTeacherId = student.teacherId
+            )
+
             Result.success(student)
         } catch (e: Exception) {
             Result.failure(e)
@@ -695,6 +761,15 @@ class AcademyRepository(
                 cloudRepo.createOrUpdateStudentCloud(updated, adminUid)
             }
             studentDao.insertStudent(updated)
+            emitNotification(
+                title = "Sanad-e-Takmeel Issued • ${updated.fullName}",
+                message = "MashaAllah! ${updated.fullName} completed ${updated.completedCourse} (${updated.finalGrade}). Sanad #${updated.certificateNumber}.",
+                category = NotificationCategory.CERTIFICATE,
+                targetRoles = "ADMIN,TEACHER,PARENT",
+                targetStudentId = updated.id,
+                targetClassId = updated.classId,
+                targetTeacherId = updated.teacherId
+            )
             Result.success(updated)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1172,6 +1247,34 @@ class AcademyRepository(
                 cloudRepo.saveAttendanceCloud(list, uid)
             }
             attendanceDao.insertAttendanceRecords(list)
+            if (list.isNotEmpty()) {
+                val cls = classDao.getClassById(classId)
+                val classTeacherId = cls?.assignedTeacherId?.ifBlank { markedByTeacherId } ?: markedByTeacherId
+                val presentCount = list.count { it.status == AttendanceStatus.PRESENT }
+                val absentCount = list.count { it.status == AttendanceStatus.ABSENT }
+                val lateCount = list.count { it.status == AttendanceStatus.LATE }
+                val leaveCount = list.count { it.status == AttendanceStatus.LEAVE }
+                emitNotification(
+                    title = "Attendance Marked • $className",
+                    message = "$date: $presentCount Present, $absentCount Absent, $lateCount Late, $leaveCount Leave (${list.size} students).",
+                    category = NotificationCategory.ATTENDANCE,
+                    targetRoles = "ADMIN,TEACHER",
+                    targetStudentId = "",
+                    targetClassId = classId,
+                    targetTeacherId = classTeacherId
+                )
+                for (rec in list) {
+                    emitNotification(
+                        title = "Attendance: ${rec.status.name} • ${rec.studentName}",
+                        message = "${rec.studentName} was marked ${rec.status.name} on ${rec.date} in ${rec.className}${if (rec.remarks.isNotBlank()) " (${rec.remarks})" else ""}.",
+                        category = NotificationCategory.ATTENDANCE,
+                        targetRoles = "PARENT",
+                        targetStudentId = rec.studentId,
+                        targetClassId = rec.classId,
+                        targetTeacherId = classTeacherId
+                    )
+                }
+            }
             Result.success(list.size)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1255,6 +1358,15 @@ class AcademyRepository(
                 cloudRepo.recordQuranProgressCloud(record, student.classId, uid)
             }
             quranProgressDao.insertProgress(record)
+            emitNotification(
+                title = "Quran Sabaq Logged • ${record.studentName}",
+                message = "${record.date}: ${record.surahName} (Juz ${record.juzNumber}, Ayat ${record.sabaqAyatStart}-${record.sabaqAyatEnd}) • ${record.sabaqRating.name}.",
+                category = NotificationCategory.QURAN_LOG,
+                targetRoles = "ADMIN,TEACHER,PARENT",
+                targetStudentId = record.studentId,
+                targetClassId = student.classId,
+                targetTeacherId = record.teacherId
+            )
             Result.success(record)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1281,6 +1393,15 @@ class AcademyRepository(
                 cloudRepo.upsertQuranProgressCloud(updated, classId, uid)
             }
             quranProgressDao.updateProgress(updated)
+            emitNotification(
+                title = "Quran Sabaq Updated • ${updated.studentName}",
+                message = "${updated.date}: ${updated.surahName} (Ayat ${updated.sabaqAyatStart}-${updated.sabaqAyatEnd}) • ${updated.sabaqRating.name}.",
+                category = NotificationCategory.QURAN_LOG,
+                targetRoles = "ADMIN,TEACHER,PARENT",
+                targetStudentId = updated.studentId,
+                targetClassId = classId,
+                targetTeacherId = updated.teacherId
+            )
             Result.success(updated)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1337,6 +1458,15 @@ class AcademyRepository(
                 cloudRepo.upsertNamazLogCloud(record, student.classId, uid)
             }
             namazLogDao.insertNamazLog(record)
+            emitNotification(
+                title = "Namaz & Dua Logged • ${record.studentName}",
+                message = "${record.date}: ${record.prayerName} (${record.rating.name.replace('_', ' ')})${if (record.duaOrSurahTopic.isNotBlank()) " • ${record.duaOrSurahTopic}" else ""}.",
+                category = NotificationCategory.NAMAZ_LOG,
+                targetRoles = "ADMIN,TEACHER,PARENT",
+                targetStudentId = record.studentId,
+                targetClassId = student.classId,
+                targetTeacherId = record.teacherId
+            )
             Result.success(record)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1363,6 +1493,15 @@ class AcademyRepository(
                 cloudRepo.upsertNamazLogCloud(updated, classId, uid)
             }
             namazLogDao.updateNamazLog(updated)
+            emitNotification(
+                title = "Namaz & Dua Updated • ${updated.studentName}",
+                message = "${updated.date}: ${updated.prayerName} (${updated.rating.name.replace('_', ' ')}).",
+                category = NotificationCategory.NAMAZ_LOG,
+                targetRoles = "ADMIN,TEACHER,PARENT",
+                targetStudentId = updated.studentId,
+                targetClassId = classId,
+                targetTeacherId = updated.teacherId
+            )
             Result.success(updated)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1425,6 +1564,15 @@ class AcademyRepository(
                 cloudRepo.upsertMadniQaidaLogCloud(record, student.classId, uid)
             }
             madniQaidaLogDao.insertQaidaLog(record)
+            emitNotification(
+                title = "Madni Qaida Logged • ${record.studentName}",
+                message = "${record.date}: Lesson ${record.lessonNumber} (${record.lessonTitle}), Page ${record.pageNumber} • ${record.rating.name}.",
+                category = NotificationCategory.QAIDA_LOG,
+                targetRoles = "ADMIN,TEACHER,PARENT",
+                targetStudentId = record.studentId,
+                targetClassId = student.classId,
+                targetTeacherId = record.teacherId
+            )
             Result.success(record)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1454,6 +1602,15 @@ class AcademyRepository(
                 cloudRepo.upsertMadniQaidaLogCloud(updated, classId, uid)
             }
             madniQaidaLogDao.updateQaidaLog(updated)
+            emitNotification(
+                title = "Madni Qaida Updated • ${updated.studentName}",
+                message = "${updated.date}: Lesson ${updated.lessonNumber} (${updated.lessonTitle}) • ${updated.rating.name}.",
+                category = NotificationCategory.QAIDA_LOG,
+                targetRoles = "ADMIN,TEACHER,PARENT",
+                targetStudentId = updated.studentId,
+                targetClassId = classId,
+                targetTeacherId = updated.teacherId
+            )
             Result.success(updated)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1523,6 +1680,17 @@ class AcademyRepository(
                 leaveRequest
             }
             leaveRequestDao.insertLeaveRequest(saved)
+            emitNotification(
+                title = "Leave Request • ${saved.studentName}",
+                message = "${saved.parentName} requested ${saved.leaveType} leave for ${saved.studentName} (${saved.className}) from ${saved.fromDate} to ${saved.toDate}: ${saved.reason}",
+                category = NotificationCategory.LEAVE_REQUEST,
+                targetRoles = "ADMIN,TEACHER",
+                targetStudentId = saved.studentId,
+                targetClassId = saved.classId,
+                targetTeacherId = saved.teacherId,
+                actorRoleOverride = UserRole.PARENT,
+                actorNameOverride = saved.parentName
+            )
             Result.success(saved)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1592,6 +1760,23 @@ class AcademyRepository(
                 attendanceDao.insertAttendanceRecords(attendanceRecords)
             }
 
+            val resolvedReviewClassId = updated.classId.ifBlank {
+                studentDao.getStudentById(updated.studentId)?.classId ?: "unassigned_class"
+            }
+            val resolvedReviewTeacherId = updated.teacherId.ifBlank {
+                classDao.getClassById(resolvedReviewClassId)?.assignedTeacherId ?: ""
+            }
+            emitNotification(
+                title = "Leave ${if (approved) "Approved" else "Rejected"} • ${updated.studentName}",
+                message = "${updated.studentName}'s ${updated.leaveType} leave (${updated.fromDate} to ${updated.toDate}) was ${if (approved) "APPROVED" else "REJECTED"} by $reviewerName.${if (updated.reviewerRemarks.isNotBlank()) " Remarks: ${updated.reviewerRemarks}" else ""}",
+                category = NotificationCategory.LEAVE_REQUEST,
+                targetRoles = "ADMIN,TEACHER,PARENT",
+                targetStudentId = updated.studentId,
+                targetClassId = resolvedReviewClassId,
+                targetTeacherId = resolvedReviewTeacherId,
+                actorNameOverride = reviewerName.ifBlank { activeActorName }
+            )
+
             Result.success(updated)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1640,7 +1825,8 @@ class AcademyRepository(
         totalMarks: Double,
         passingMarks: Double,
         instructions: String,
-        createdByAdminName: String
+        createdByAdminName: String,
+        allowedClassIds: Set<String>? = null
     ): Result<AcademyExam> = withContext(Dispatchers.IO) {
         try {
             val cleanTitle = title.trim()
@@ -1650,10 +1836,22 @@ class AcademyRepository(
             val cleanClassId = FirestoreCloudMappers.sanitizeId(classId)
             val matchedClass = classDao.getClassById(cleanClassId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Please select a valid class / Halaqah."))
+            if (allowedClassIds != null && matchedClass.id !in allowedClassIds) {
+                return@withContext Result.failure(
+                    SecurityException("Access Denied: You can only schedule exams for your assigned classes.")
+                )
+            }
             val safeTotal = totalMarks.coerceIn(1.0, 1000.0)
             val safePassing = passingMarks.coerceIn(0.0, safeTotal)
             val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
             val existing = existingId?.takeIf { it.isNotBlank() }?.let { examDao.getExamById(it) }
+            if (existing != null && allowedClassIds != null && existing.classId !in allowedClassIds) {
+                return@withContext Result.failure(
+                    SecurityException("Access Denied: You cannot modify exams from another teacher's class.")
+                )
+            }
+            val finalClassId = if (allowedClassIds != null && existing != null) existing.classId else matchedClass.id
+            val finalClass = classDao.getClassById(finalClassId) ?: matchedClass
             val examId = existing?.id ?: FirestoreCloudMappers.sanitizeId("exm_${UUID.randomUUID().toString().take(12)}")
             val now = System.currentTimeMillis()
             val exam = AcademyExam(
@@ -1661,8 +1859,8 @@ class AcademyRepository(
                 title = cleanTitle,
                 examType = examType,
                 subjectName = subjectName.trim().ifBlank { "Hifz / Nazra & Tajweed" },
-                classId = matchedClass.id,
-                className = matchedClass.name,
+                classId = finalClass.id,
+                className = finalClass.name,
                 academicTerm = academicTerm.trim().ifBlank { "2026-2027" },
                 examDate = examDate.trim().ifBlank { today },
                 totalMarks = safeTotal,
@@ -1677,6 +1875,28 @@ class AcademyRepository(
                 cloudRepo.upsertExamCloud(exam, adminUid)
             }
             examDao.insertExam(exam)
+            val actionWord = if (existing == null) "Scheduled" else "Updated"
+            emitNotification(
+                title = "${exam.examType.displayLabel} $actionWord • ${exam.className}",
+                message = "${exam.title} (${exam.subjectName}) on ${exam.examDate} • Total Marks: ${exam.totalMarks.toInt()}.",
+                category = NotificationCategory.EXAM,
+                targetRoles = "ADMIN,TEACHER",
+                targetStudentId = "",
+                targetClassId = exam.classId,
+                targetTeacherId = finalClass.assignedTeacherId
+            )
+            val classActiveStudents = studentDao.getStudentsByClass(exam.classId)
+            for (stud in classActiveStudents) {
+                emitNotification(
+                    title = "${exam.examType.displayLabel} $actionWord • ${stud.fullName}",
+                    message = "${exam.title} (${exam.subjectName}) for ${exam.className} on ${exam.examDate} (Max Marks: ${exam.totalMarks.toInt()}).",
+                    category = NotificationCategory.EXAM,
+                    targetRoles = "PARENT",
+                    targetStudentId = stud.id,
+                    targetClassId = exam.classId,
+                    targetTeacherId = finalClass.assignedTeacherId
+                )
+            }
             Result.success(exam)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1707,6 +1927,26 @@ class AcademyRepository(
         remarks: String,
         gradedByTeacherId: String,
         gradedByTeacherName: String
+    ): Result<ExamMarkRecord> = saveExamMarkInternal(
+        examId = examId,
+        studentId = studentId,
+        obtainedMarks = obtainedMarks,
+        isAbsent = isAbsent,
+        remarks = remarks,
+        gradedByTeacherId = gradedByTeacherId,
+        gradedByTeacherName = gradedByTeacherName,
+        emitAdminTeacherNotice = true
+    )
+
+    private suspend fun saveExamMarkInternal(
+        examId: String,
+        studentId: String,
+        obtainedMarks: Double,
+        isAbsent: Boolean,
+        remarks: String,
+        gradedByTeacherId: String,
+        gradedByTeacherName: String,
+        emitAdminTeacherNotice: Boolean
     ): Result<ExamMarkRecord> = withContext(Dispatchers.IO) {
         try {
             val exam = examDao.getExamById(examId)
@@ -1746,6 +1986,17 @@ class AcademyRepository(
                 cloudRepo.upsertExamMarkCloud(record, uid)
             }
             examMarkDao.insertMark(record)
+            val scoreText = if (record.isAbsent) "Absent" else "${record.obtainedMarks.toInt()}/${record.totalMarks.toInt()} (${record.grade})"
+            val notifyRoles = if (emitAdminTeacherNotice) "ADMIN,TEACHER,PARENT" else "PARENT"
+            emitNotification(
+                title = "Exam Marks Uploaded • ${record.studentName}",
+                message = "${record.examTitle} (${record.examType.shortLabel}): $scoreText.",
+                category = NotificationCategory.EXAM_MARKS,
+                targetRoles = notifyRoles,
+                targetStudentId = record.studentId,
+                targetClassId = record.classId,
+                targetTeacherId = record.gradedByTeacherId
+            )
             Result.success(record)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1760,18 +2011,32 @@ class AcademyRepository(
         gradedByTeacherName: String
     ): Result<Int> = withContext(Dispatchers.IO) {
         try {
+            val exam = examDao.getExamById(examId)
             var count = 0
             for ((studentId, obtained, isAbsent) in studentMarks) {
-                val res = saveExamMark(
+                val res = saveExamMarkInternal(
                     examId = examId,
                     studentId = studentId,
                     obtainedMarks = obtained,
                     isAbsent = isAbsent,
                     remarks = remarksMap[studentId] ?: "",
                     gradedByTeacherId = gradedByTeacherId,
-                    gradedByTeacherName = gradedByTeacherName
+                    gradedByTeacherName = gradedByTeacherName,
+                    emitAdminTeacherNotice = false
                 )
                 if (res.isSuccess) count++
+            }
+            if (count > 0 && exam != null) {
+                val cls = classDao.getClassById(exam.classId)
+                emitNotification(
+                    title = "Exam Marks Uploaded • ${exam.title}",
+                    message = "Marks uploaded for $count students in ${exam.className} (${exam.examType.displayLabel}) by $gradedByTeacherName.",
+                    category = NotificationCategory.EXAM_MARKS,
+                    targetRoles = "ADMIN,TEACHER",
+                    targetStudentId = "",
+                    targetClassId = exam.classId,
+                    targetTeacherId = cls?.assignedTeacherId ?: gradedByTeacherId
+                )
             }
             Result.success(count)
         } catch (e: Exception) {
@@ -1801,6 +2066,24 @@ class AcademyRepository(
         dueDate: String,
         additionalCharges: Double = 0.0,
         manualDiscount: Double = 0.0
+    ): Result<FeeChallan> = generateChallanInternal(
+        studentId = studentId,
+        billingMonth = billingMonth,
+        billingYear = billingYear,
+        dueDate = dueDate,
+        additionalCharges = additionalCharges,
+        manualDiscount = manualDiscount,
+        emitAdminSummary = true
+    )
+
+    private suspend fun generateChallanInternal(
+        studentId: String,
+        billingMonth: String,
+        billingYear: Int,
+        dueDate: String,
+        additionalCharges: Double = 0.0,
+        manualDiscount: Double = 0.0,
+        emitAdminSummary: Boolean
     ): Result<FeeChallan> = withContext(Dispatchers.IO) {
         try {
             val student = studentDao.getStudentById(studentId)
@@ -1867,6 +2150,14 @@ class AcademyRepository(
                 cloudRepo.createChallanCloud(challan, adminUid)
             }
             feeChallanDao.insertChallan(challan)
+            emitNotification(
+                title = "Fee Challan Generated • ${challan.studentName}",
+                message = "Challan #${challan.challanNumber} ($billingMonth $billingYear): Rs. ${challan.totalPayable.toInt()} due by $dueDate.",
+                category = NotificationCategory.FEE_CHALLAN,
+                targetRoles = if (emitAdminSummary) "ADMIN,PARENT" else "PARENT",
+                targetStudentId = challan.studentId,
+                targetClassId = challan.classId
+            )
             Result.success(challan)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1887,13 +2178,24 @@ class AcademyRepository(
             }
             var count = 0
             for (student in students) {
-                val res = generateChallanForStudent(
+                val res = generateChallanInternal(
                     studentId = student.id,
                     billingMonth = billingMonth,
                     billingYear = billingYear,
-                    dueDate = dueDate
+                    dueDate = dueDate,
+                    emitAdminSummary = false
                 )
                 if (res.isSuccess) count++
+            }
+            if (count > 0) {
+                emitNotification(
+                    title = "Monthly Challans Issued • $billingMonth $billingYear",
+                    message = "Generated $count fee challans due on $dueDate.",
+                    category = NotificationCategory.FEE_CHALLAN,
+                    targetRoles = "ADMIN",
+                    targetStudentId = "",
+                    targetClassId = classId ?: ""
+                )
             }
             Result.success(count)
         } catch (e: Exception) {
@@ -1991,6 +2293,14 @@ class AcademyRepository(
                             )
                         )
                     }
+                    emitNotification(
+                        title = "Fee Payment Received • ${payment.studentName}",
+                        message = "Rs. ${payment.amount.toInt()} paid via ${payment.paymentMethod} for Challan #${payment.challanNumber} (${payment.receiptNumber}).",
+                        category = NotificationCategory.FEE_PAYMENT,
+                        targetRoles = "ADMIN,PARENT",
+                        targetStudentId = payment.studentId,
+                        targetClassId = localChallan?.classId ?: ""
+                    )
                 }
             }
 
@@ -2039,6 +2349,14 @@ class AcademyRepository(
                     paymentMethod = paymentMethod,
                     transactionRef = receiptNo
                 )
+            )
+            emitNotification(
+                title = "Fee Payment Received • ${payment.studentName}",
+                message = "Rs. ${payment.amount.toInt()} paid via ${payment.paymentMethod} for Challan #${payment.challanNumber} (${payment.receiptNumber}).",
+                category = NotificationCategory.FEE_PAYMENT,
+                targetRoles = "ADMIN,PARENT",
+                targetStudentId = payment.studentId,
+                targetClassId = challan.classId
             )
 
             Result.success(payment)
@@ -2194,6 +2512,14 @@ class AcademyRepository(
             }
             studentDao.updateStudent(updatedStudent)
         }
+        emitNotification(
+            title = "Fee Sabilillah ${record.approvalStatus.name} • ${record.studentName}",
+            message = "FS assistance status updated to ${record.approvalStatus.name} (Rs. ${record.approvedAmount.toInt()}).",
+            category = NotificationCategory.FEE_PAYMENT,
+            targetRoles = "ADMIN,PARENT",
+            targetStudentId = record.studentId,
+            targetClassId = student?.classId ?: ""
+        )
     }
 
     suspend fun deleteFsRecord(fsId: String): Result<String> = withContext(Dispatchers.IO) {
@@ -2236,6 +2562,20 @@ class AcademyRepository(
                 cloudRepo.createAnnouncementCloud(announcement, adminUid)
             }
             announcementDao.insertAnnouncement(announcement)
+            val rolesCsv = when (targetRole.trim()) {
+                "Teachers" -> "ADMIN,TEACHER"
+                "Parents" -> "ADMIN,PARENT"
+                else -> "ADMIN,TEACHER,PARENT"
+            }
+            emitNotification(
+                title = "Notice: ${announcement.title}",
+                message = announcement.content,
+                category = NotificationCategory.ANNOUNCEMENT,
+                targetRoles = rolesCsv,
+                targetStudentId = "",
+                targetClassId = "",
+                targetTeacherId = ""
+            )
         }
 
     suspend fun updateAnnouncementDetails(announcement: Announcement): Result<Announcement> = withContext(Dispatchers.IO) {
@@ -2269,6 +2609,351 @@ class AcademyRepository(
             Result.success(existing.title)
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    // --- Academy Holidays ---
+    suspend fun saveAcademyHoliday(
+        existingId: String? = null,
+        date: String,
+        title: String,
+        reason: String,
+        holidayType: HolidayType = HolidayType.ACADEMY_BREAK,
+        createdByName: String = activeActorName
+    ): Result<AcademyHoliday> = withContext(Dispatchers.IO) {
+        try {
+            val cleanDate = date.trim()
+            val cleanTitle = title.trim()
+            val cleanReason = reason.trim()
+            if (cleanDate.length < 8) {
+                return@withContext Result.failure(IllegalArgumentException("Please enter a valid date (YYYY-MM-DD)."))
+            }
+            if (cleanTitle.length < 2) {
+                return@withContext Result.failure(IllegalArgumentException("Please enter a holiday title."))
+            }
+            if (cleanReason.length < 2) {
+                return@withContext Result.failure(IllegalArgumentException("Please enter why the Academy declared this holiday."))
+            }
+            val now = System.currentTimeMillis()
+            val existing = existingId?.let { holidayDao.getHolidayById(it) }
+            val holiday = AcademyHoliday(
+                id = existing?.id ?: FirestoreCloudMappers.sanitizeId("hol_${UUID.randomUUID().toString().take(12)}"),
+                date = cleanDate,
+                title = cleanTitle,
+                reason = cleanReason,
+                holidayType = holidayType,
+                createdByName = createdByName.ifBlank { "Administration" },
+                createdAt = existing?.createdAt ?: now,
+                updatedAt = now
+            )
+            val adminUid = resolveAdminUidOrNull()
+            if (cloudRepo != null && adminUid != null) {
+                cloudRepo.upsertHolidayCloud(holiday, adminUid)
+            }
+            holidayDao.insertHoliday(holiday)
+            if (existing == null) {
+                emitNotification(
+                    title = "Academy Holiday: ${holiday.title} (${holiday.date})",
+                    message = holiday.reason,
+                    category = NotificationCategory.ANNOUNCEMENT,
+                    targetRoles = "ADMIN,TEACHER,PARENT",
+                    targetStudentId = "",
+                    targetClassId = "",
+                    targetTeacherId = ""
+                )
+            }
+            Result.success(holiday)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAcademyHoliday(holidayId: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val existing = holidayDao.getHolidayById(holidayId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Holiday record not found"))
+            if (cloudRepo != null && currentCloudUid() != null) {
+                cloudRepo.deleteHolidayCloud(existing.id)
+            }
+            holidayDao.deleteHolidayById(existing.id)
+            Result.success(existing.title)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // --- Online Classes & Live Session Notifications ---
+    fun normalizeMeetingLink(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        return if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+    }
+
+    suspend fun createOrUpdateOnlineClass(
+        existingId: String? = null,
+        title: String,
+        classId: String,
+        platform: OnlineClassPlatform,
+        meetingLink: String,
+        meetingCode: String = "",
+        scheduledDate: String,
+        startTime: String,
+        endTime: String = "",
+        topicDescription: String = "",
+        status: OnlineClassStatus = OnlineClassStatus.SCHEDULED,
+        actorName: String = activeActorName,
+        actorRole: UserRole = activePortalRole,
+        allowedClassIds: Set<String>? = null
+    ): Result<OnlineClassSession> = withContext(Dispatchers.IO) {
+        try {
+            val cleanTitle = title.trim()
+            if (cleanTitle.length < 2) {
+                return@withContext Result.failure(IllegalArgumentException("Please enter an online class title."))
+            }
+            val cleanClassId = FirestoreCloudMappers.sanitizeId(classId)
+            val matchedClass = classDao.getClassById(cleanClassId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Please select a valid class / Halaqah."))
+            if (allowedClassIds != null && matchedClass.id !in allowedClassIds) {
+                return@withContext Result.failure(
+                    SecurityException("Access Denied: You can only schedule online classes for your assigned Halaqahs.")
+                )
+            }
+
+            val existing = existingId?.takeIf { it.isNotBlank() }?.let { onlineClassDao.getOnlineClassById(it) }
+            if (existing != null && allowedClassIds != null && existing.classId !in allowedClassIds) {
+                return@withContext Result.failure(
+                    SecurityException("Access Denied: You cannot modify online classes from another Halaqah.")
+                )
+            }
+
+            val finalClass = if (allowedClassIds != null && existing != null) {
+                classDao.getClassById(existing.classId) ?: matchedClass
+            } else {
+                matchedClass
+            }
+            val sessionId = existing?.id ?: FirestoreCloudMappers.sanitizeId("oc_${UUID.randomUUID().toString().take(12)}")
+            val cleanLink = if (platform == OnlineClassPlatform.IN_APP_LIVE) {
+                val raw = meetingLink.trim()
+                if (raw.isBlank()) "https://live.hafizquranacademy.edu/room/$sessionId"
+                else normalizeMeetingLink(raw)
+            } else {
+                normalizeMeetingLink(meetingLink).also {
+                    if (it.length < 8 || !it.contains(".")) {
+                        return@withContext Result.failure(
+                            IllegalArgumentException("Please enter a valid meeting link (e.g. https://meet.google.com/...).")
+                        )
+                    }
+                }
+            }
+            val resolvedCode = if (platform == OnlineClassPlatform.IN_APP_LIVE) {
+                meetingCode.trim().ifBlank { "HQA-${sessionId.takeLast(6).uppercase(Locale.US)}" }
+            } else {
+                meetingCode.trim()
+            }
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val now = System.currentTimeMillis()
+            val resolvedTeacherName = finalClass.assignedTeacherName.ifBlank {
+                if (actorRole == UserRole.TEACHER) actorName else "Academy Ustad"
+            }
+
+            val session = OnlineClassSession(
+                id = sessionId,
+                title = cleanTitle,
+                classId = finalClass.id,
+                className = finalClass.name,
+                teacherId = finalClass.assignedTeacherId,
+                teacherName = resolvedTeacherName,
+                platform = platform,
+                meetingLink = cleanLink,
+                meetingCode = resolvedCode,
+                scheduledDate = scheduledDate.trim().ifBlank { today },
+                startTime = startTime.trim().ifBlank { "04:00 PM" },
+                endTime = endTime.trim(),
+                topicDescription = topicDescription.trim(),
+                status = status,
+                createdByRole = existing?.createdByRole ?: if (actorRole == UserRole.TEACHER) "TEACHER" else "ADMIN",
+                createdByName = actorName.ifBlank { "Administration" },
+                createdAt = existing?.createdAt ?: now,
+                updatedAt = now
+            )
+
+            val uid = currentCloudUid()
+            if (cloudRepo != null && uid != null) {
+                cloudRepo.upsertOnlineClassCloud(session, uid, actorRole)
+            }
+            onlineClassDao.insertOnlineClass(session)
+
+            emitOnlineClassNotifications(
+                session = session,
+                isNew = existing == null,
+                statusChangedOnly = false,
+                actorRole = actorRole,
+                actorName = actorName
+            )
+            Result.success(session)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markLiveRoomStudentsPresent(
+        classId: String,
+        studentIds: List<String>,
+        markedByTeacherId: String
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            val cleanClassId = FirestoreCloudMappers.sanitizeId(classId)
+            val cls = classDao.getClassById(cleanClassId)
+            val className = cls?.name ?: "Halaqah"
+            val targetIds = if (studentIds.isNotEmpty()) {
+                studentIds.distinct()
+            } else {
+                studentDao.getStudentsByClass(cleanClassId).map { it.id }
+            }
+            if (targetIds.isEmpty()) {
+                return@withContext Result.success(0)
+            }
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val existingToday = attendanceDao.getAttendanceByClassAndDate(cleanClassId, today)
+                .associateBy { it.studentId }
+            val mergedRecords = existingToday.mapValues { it.value.status }.toMutableMap()
+            val mergedRemarks = existingToday.mapValues { it.value.remarks }.toMutableMap()
+            for (sid in targetIds) {
+                mergedRecords[sid] = AttendanceStatus.PRESENT
+                mergedRemarks[sid] = "Attended HQA Live Room"
+            }
+            saveClassAttendance(
+                classId = cleanClassId,
+                className = className,
+                date = today,
+                records = mergedRecords,
+                remarksMap = mergedRemarks,
+                markedByTeacherId = markedByTeacherId.ifBlank { cls?.assignedTeacherId.orEmpty() }
+            )
+            Result.success(targetIds.size)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateOnlineClassStatus(
+        sessionId: String,
+        newStatus: OnlineClassStatus,
+        allowedClassIds: Set<String>? = null
+    ): Result<OnlineClassSession> = withContext(Dispatchers.IO) {
+        try {
+            val existing = onlineClassDao.getOnlineClassById(sessionId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Online class session not found."))
+            if (allowedClassIds != null && existing.classId !in allowedClassIds) {
+                return@withContext Result.failure(
+                    SecurityException("Access Denied: You can only manage online classes for your assigned Halaqahs.")
+                )
+            }
+            val updated = existing.copy(
+                status = newStatus,
+                updatedAt = System.currentTimeMillis()
+            )
+            val uid = currentCloudUid()
+            if (cloudRepo != null && uid != null) {
+                cloudRepo.upsertOnlineClassCloud(updated, uid, activePortalRole)
+            }
+            onlineClassDao.insertOnlineClass(updated)
+
+            if (newStatus == OnlineClassStatus.LIVE_NOW || newStatus == OnlineClassStatus.CANCELLED) {
+                emitOnlineClassNotifications(
+                    session = updated,
+                    isNew = false,
+                    statusChangedOnly = true,
+                    actorRole = activePortalRole,
+                    actorName = activeActorName
+                )
+            }
+            Result.success(updated)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteOnlineClass(
+        sessionId: String,
+        allowedClassIds: Set<String>? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val existing = onlineClassDao.getOnlineClassById(sessionId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Online class session not found."))
+            if (allowedClassIds != null && existing.classId !in allowedClassIds) {
+                return@withContext Result.failure(
+                    SecurityException("Access Denied: You can only remove online classes for your assigned Halaqahs.")
+                )
+            }
+            if (cloudRepo != null && currentCloudUid() != null) {
+                cloudRepo.deleteOnlineClassCloud(existing.id)
+            }
+            onlineClassDao.deleteOnlineClassById(existing.id)
+            Result.success(existing.title)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun emitOnlineClassNotifications(
+        session: OnlineClassSession,
+        isNew: Boolean,
+        statusChangedOnly: Boolean,
+        actorRole: UserRole,
+        actorName: String
+    ) {
+        val headline = when {
+            session.status == OnlineClassStatus.LIVE_NOW -> "LIVE Online Class Started • ${session.className}"
+            session.status == OnlineClassStatus.CANCELLED -> "Online Class Cancelled • ${session.className}"
+            isNew -> "Online Class Scheduled • ${session.className}"
+            else -> "Online Class Updated • ${session.className}"
+        }
+        val timeRange = if (session.endTime.isNotBlank()) "${session.startTime} - ${session.endTime}" else session.startTime
+        val body = when (session.status) {
+            OnlineClassStatus.LIVE_NOW ->
+                "${session.title} is LIVE now on ${session.platform.displayLabel}! Tap to join (${session.scheduledDate}, $timeRange)."
+            OnlineClassStatus.CANCELLED ->
+                "${session.title} scheduled for ${session.scheduledDate} ($timeRange) has been cancelled."
+            else ->
+                "${session.title} on ${session.platform.displayLabel} • ${session.scheduledDate} at $timeRange."
+        }
+        val effectiveRole = if (actorRole == UserRole.PARENT) UserRole.ADMIN else actorRole
+        emitNotification(
+            title = headline,
+            message = body,
+            category = NotificationCategory.ONLINE_CLASS,
+            targetRoles = "ADMIN,TEACHER",
+            targetStudentId = "",
+            targetClassId = session.classId,
+            targetTeacherId = session.teacherId,
+            actorRoleOverride = effectiveRole,
+            actorNameOverride = actorName
+        )
+        val students = studentDao.getStudentsByClass(session.classId)
+        for (stud in students) {
+            val parentTitle = if (session.status == OnlineClassStatus.LIVE_NOW) {
+                "Join Live Class Now • ${stud.fullName}"
+            } else {
+                "$headline • ${stud.fullName}"
+            }
+            emitNotification(
+                title = parentTitle,
+                message = body,
+                category = NotificationCategory.ONLINE_CLASS,
+                targetRoles = "PARENT",
+                targetStudentId = stud.id,
+                targetClassId = session.classId,
+                targetTeacherId = session.teacherId,
+                actorRoleOverride = effectiveRole,
+                actorNameOverride = actorName
+            )
         }
     }
 
@@ -2801,5 +3486,44 @@ class AcademyRepository(
             gradedByTeacherName = teacher1.fullName
         )
         examMarkDao.insertMarks(listOf(mk1, mk2))
+
+        // 12. Sample Online Classes
+        val oc1 = OnlineClassSession(
+            id = "oc_local_hifz_1",
+            title = "Morning Hifz Sabaq & Tajweed Live Halaqah",
+            classId = hifzClass1.id,
+            className = hifzClass1.name,
+            teacherId = teacher1.id,
+            teacherName = teacher1.fullName,
+            platform = OnlineClassPlatform.IN_APP_LIVE,
+            meetingLink = "https://live.hafizquranacademy.edu/room/oc_local_hifz_1",
+            meetingCode = "HQA-HIFZ1",
+            scheduledDate = today,
+            startTime = "08:00 AM",
+            endTime = "09:30 AM",
+            topicDescription = "Built-in Live Studio: Sabaq hearing, Sabaq Spotlight & Interactive Chalkboard.",
+            status = OnlineClassStatus.SCHEDULED,
+            createdByRole = "ADMIN",
+            createdByName = "Nazim-e-Aala"
+        )
+        val oc2 = OnlineClassSession(
+            id = "oc_local_nazra_1",
+            title = "Madni Qaida & Nazra Live Session",
+            classId = nazraClass.id,
+            className = nazraClass.name,
+            teacherId = teacher2.id,
+            teacherName = teacher2.fullName,
+            platform = OnlineClassPlatform.ZOOM,
+            meetingLink = "https://zoom.us/j/92302345678",
+            meetingCode = "923 0234 5678",
+            scheduledDate = today,
+            startTime = "03:00 PM",
+            endTime = "04:15 PM",
+            topicDescription = "Tajweed pronunciation drill & Masnoon Duas.",
+            status = OnlineClassStatus.SCHEDULED,
+            createdByRole = "ADMIN",
+            createdByName = "Nazim-e-Aala"
+        )
+        onlineClassDao.insertOnlineClasses(listOf(oc1, oc2))
     }
 }

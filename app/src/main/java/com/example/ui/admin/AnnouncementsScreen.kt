@@ -21,7 +21,10 @@ import androidx.compose.ui.window.Dialog
 import com.example.data.models.Announcement
 import com.example.ui.AcademyViewModel
 import com.example.ui.components.EmptyPlaceholderCard
+import com.example.ui.components.LivePulsingDot
+import com.example.ui.components.PremiumGradientHeroCard
 import com.example.ui.components.StatusBadge
+import com.example.ui.theme.formatBilingualUrduText
 import java.util.Locale
 
 @Composable
@@ -53,15 +56,51 @@ fun AnnouncementsScreen(
         ) {
             Spacer(modifier = Modifier.height(12.dp))
 
-            Text(
-                "Announcements & Academy Calendar",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-            Text(
-                "Broadcast live notices to Parents & Teachers — Edit or Remove anytime",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            PremiumGradientHeroCard(cornerRadius = 18.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Announcements & Alerts",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            "Broadcast live notices to mobile notification bars",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFD1FAE5)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.16f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                LivePulsingDot(color = Color(0xFF34D399), size = 6.dp)
+                                Text(
+                                    text = "Live Mobile & In-App Push Alert Active",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Default.Campaign,
+                        contentDescription = null,
+                        tint = Color(0xFFFDE68A),
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -78,10 +117,15 @@ fun AnnouncementsScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(announcements, key = { it.id }) { ann ->
-                        Card(
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 1.dp,
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                            )
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
@@ -90,8 +134,11 @@ fun AnnouncementsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = ann.title,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        text = formatBilingualUrduText(ann.title, urduSizeMultiplier = 1.2f),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            lineHeight = 25.sp
+                                        ),
                                         modifier = Modifier.weight(1f)
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -117,8 +164,8 @@ fun AnnouncementsScreen(
 
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = ann.content,
-                                    style = MaterialTheme.typography.bodyMedium
+                                    text = formatBilingualUrduText(ann.content, urduSizeMultiplier = 1.2f),
+                                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp)
                                 )
 
                                 Spacer(modifier = Modifier.height(10.dp))

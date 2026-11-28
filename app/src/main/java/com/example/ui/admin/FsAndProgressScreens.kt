@@ -23,7 +23,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.data.models.*
 import com.example.ui.AcademyViewModel
+import com.example.ui.components.AnimatedPillTabRow
 import com.example.ui.components.EmptyPlaceholderCard
+import com.example.ui.components.PortalTabSpec
 import com.example.ui.components.StatusBadge
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -631,6 +633,7 @@ fun QuranProgressReportsScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = {
@@ -651,26 +654,30 @@ fun QuranProgressReportsScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            TabRow(selectedTabIndex = selectedLogTab) {
-                Tab(
-                    selected = selectedLogTab == 0,
-                    onClick = { selectedLogTab = 0 },
-                    text = { Text("Quran (${progressList.size})", fontSize = 12.sp) },
-                    modifier = Modifier.testTag("admin_tab_quran_log")
-                )
-                Tab(
-                    selected = selectedLogTab == 1,
-                    onClick = { selectedLogTab = 1 },
-                    text = { Text("Namaz (${namazLogs.size})", fontSize = 12.sp) },
-                    modifier = Modifier.testTag("admin_tab_namaz_log")
-                )
-                Tab(
-                    selected = selectedLogTab == 2,
-                    onClick = { selectedLogTab = 2 },
-                    text = { Text("Madni Qaida (${qaidaLogs.size})", fontSize = 12.sp) },
-                    modifier = Modifier.testTag("admin_tab_qaida_log")
-                )
-            }
+            AnimatedPillTabRow(
+                tabs = listOf(
+                    PortalTabSpec(
+                        label = "Quran",
+                        icon = Icons.Default.AutoStories,
+                        testTag = "admin_tab_quran_log",
+                        badgeCount = progressList.size
+                    ),
+                    PortalTabSpec(
+                        label = "Namaz",
+                        icon = Icons.Default.Mosque,
+                        testTag = "admin_tab_namaz_log",
+                        badgeCount = namazLogs.size
+                    ),
+                    PortalTabSpec(
+                        label = "Madni Qaida",
+                        icon = Icons.Default.MenuBook,
+                        testTag = "admin_tab_qaida_log",
+                        badgeCount = qaidaLogs.size
+                    )
+                ),
+                selectedIndex = selectedLogTab,
+                onSelectTab = { selectedLogTab = it }
+            )
 
             Column(
                 modifier = Modifier

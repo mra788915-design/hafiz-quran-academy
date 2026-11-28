@@ -1,5 +1,14 @@
 package com.example.ui.parent
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -11,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -25,13 +35,23 @@ import com.example.ui.admin.NamazLogCardItem
 import com.example.ui.admin.QuranProgressCardItem
 import com.example.ui.admin.StudentExamMarkRowCard
 import com.example.ui.admin.StudentOverallPerformanceSummaryCard
+import com.example.ui.components.AnimatedEmeraldProgressBar
+import com.example.ui.components.AttendanceCalendarCard
 import com.example.ui.components.AttendanceStatusChip
 import com.example.ui.components.CertificatePreviewAndPrintDialog
 import com.example.ui.components.ChallanStatusBadge
 import com.example.ui.components.EmptyPlaceholderCard
+import com.example.ui.components.IslamicLibraryPortalScreen
 import com.example.ui.components.LeaveRequestCardItem
 import com.example.ui.components.OnlinePaymentQrDialog
+import com.example.ui.components.ParentOnlineClassesView
+import com.example.ui.components.PortalMenuGridCard
+import com.example.ui.components.PortalSubScreenBackBar
+import com.example.ui.components.PortalWelcomeBanner
+import com.example.ui.components.StudentDigitalIdCardDialog
 import com.example.ui.components.SubmitLeaveRequestDialog
+import com.example.ui.theme.EmeraldDeep
+import com.example.ui.theme.EmeraldPrimary
 import com.example.util.ChallanPdfGenerator
 import com.example.util.ExamReportPdfGenerator
 import java.text.NumberFormat
@@ -46,6 +66,8 @@ fun ParentPortalMainScreen(
     val currentUser by viewModel.currentUser.collectAsState()
     val allStudents by viewModel.students.collectAsState(initial = emptyList())
     val announcements by viewModel.announcements.collectAsState(initial = emptyList())
+    val allOnlineClasses by viewModel.onlineClasses.collectAsState(initial = emptyList())
+    val holidays by viewModel.holidays.collectAsState(initial = emptyList())
     val settings = viewModel.repository.settings
 
     // STRICT PARENT PRIVACY ISOLATION: Only show students explicitly linked by Admin
@@ -58,12 +80,18 @@ fun ParentPortalMainScreen(
         mutableStateOf(myChildren.firstOrNull())
     }
 
-    var selectedTab by remember { mutableStateOf(0) }
+    var selectedSection by remember { mutableStateOf<Int?>(null) } // null = 2-Column Home Grid
+    var showChildSwitcherDialog by remember { mutableStateOf(false) }
     var selectedLogSubTab by remember { mutableStateOf(0) } // 0: Quran, 1: Namaz, 2: Madni Qaida
     var showSubmitLeaveDialog by remember { mutableStateOf(false) }
     var challanForOnlineQrPay by remember { mutableStateOf<FeeChallan?>(null) }
     var showChildCertificatePreview by remember { mutableStateOf(false) }
+    var showChildDigitalIdCard by remember { mutableStateOf(false) }
     val formatter = remember { NumberFormat.getNumberInstance(Locale.US) }
+
+    BackHandler(enabled = selectedSection != null) {
+        selectedSection = null
+    }
 
     val childProgress by remember(selectedChild) {
         if (selectedChild != null) viewModel.repository.getProgressByStudent(selectedChild!!.id)
@@ -99,68 +127,29 @@ fun ParentPortalMainScreen(
         if (selectedChild != null) viewModel.repository.getMarksByStudent(selectedChild!!.id)
         else kotlinx.coroutines.flow.flowOf(emptyList())
     }.collectAsState(initial = emptyList())
+    val childOnlineClasses = remember(allOnlineClasses, selectedChild) {
+        val cid = selectedChild?.classId
+        if (cid.isNullOrBlank()) emptyList()
+        else allOnlineClasses.filter { it.classId == cid }
+    }
+    val hasLiveOnlineClass = remember(childOnlineClasses) {
+        childOnlineClasses.any { it.status == OnlineClassStatus.LIVE_NOW }
+    }
+    val unpaidChallansCount = remember(childChallans) {
+        childChallans.count { it.remainingBalance > 0 }
+    }
     var parentExamFilter by remember { mutableStateOf<ExamType?>(null) }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Parent & Child Header Banner
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text(
-                            text = "Parent Portal (Isolated Family Session)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = currentUser.name,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Default.FamilyRestroom,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-
-                if (myChildren.size > 1) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Select Linked Child / Talib-e-Ilm:",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(myChildren) { child ->
-                            FilterChip(
-                                selected = selectedChild?.id == child.id,
-                                onClick = { selectedChild = child },
-                                label = { Text(child.fullName) }
-                            )
-                        }
-                    }
-                } else if (selectedChild != null) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Child: ${selectedChild?.fullName} (${selectedChild?.admissionNumber}) • ${selectedChild?.className}",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-            }
-        }
-
         if (myChildren.isEmpty()) {
+            Box(modifier = Modifier.padding(16.dp)) {
+                PortalWelcomeBanner(
+                    greetingName = currentUser.name,
+                    contextPillLabel = "Family Portal • والدین و سرپرست",
+                    subtitle = "No linked student record yet",
+                    gradientColors = listOf(EmeraldDeep, EmeraldPrimary, Color(0xFF0F766E))
+                )
+            }
             EmptyPlaceholderCard(
                 title = "No linked student records",
                 subtitle = "Please contact Academy Administration to link your child's admission profile to your Parent login.",
@@ -169,60 +158,21 @@ fun ParentPortalMainScreen(
             return@Column
         }
 
-        if (selectedChild?.status == StudentStatus.COMPLETED) {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.WorkspacePremium,
-                            contentDescription = null,
-                            tint = Color(0xFF92400E),
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Column {
-                            Text(
-                                text = "MashaAllah! Course Completed",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color(0xFF78350F)
-                            )
-                            Text(
-                                text = selectedChild?.completedCourse?.ifBlank { selectedChild?.quranLevel ?: "" } ?: "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF92400E)
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = { showChildCertificatePreview = true },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF0B4F32),
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("parent_view_certificate_btn")
-                    ) {
-                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Sanad PDF", fontSize = 12.sp)
-                    }
-                }
+        if (selectedSection != null) {
+            val sectionTitle = when (selectedSection) {
+                0 -> "Daily Sabaq & Tarbiyah"
+                1 -> "Attendance Calendar & Leaves"
+                2 -> "Fee Challans & Online Pay"
+                3 -> "Academy Notices & Alerts"
+                4 -> "Exam Results & PDF Card"
+                5 -> "Online Live Classes"
+                else -> "Quran, Qaida & Duas"
             }
+            PortalSubScreenBackBar(
+                title = sectionTitle,
+                subtitle = selectedChild?.let { "${it.fullName} • ${it.className}" },
+                onBack = { selectedSection = null }
+            )
         }
 
         if (showChildCertificatePreview && selectedChild != null) {
@@ -234,43 +184,234 @@ fun ParentPortalMainScreen(
             )
         }
 
-        ScrollableTabRow(
-            selectedTabIndex = selectedTab,
-            edgePadding = 8.dp
-        ) {
-            Tab(
-                selected = selectedTab == 0,
-                onClick = { selectedTab = 0 },
-                text = { Text("Logs", fontSize = 12.sp, maxLines = 1) },
-                modifier = Modifier.testTag("parent_tab_logs")
-            )
-            Tab(
-                selected = selectedTab == 1,
-                onClick = { selectedTab = 1 },
-                text = { Text("Att & Leave", fontSize = 12.sp, maxLines = 1) },
-                modifier = Modifier.testTag("parent_tab_att_leave")
-            )
-            Tab(
-                selected = selectedTab == 2,
-                onClick = { selectedTab = 2 },
-                text = { Text("Fee Challan", fontSize = 12.sp, maxLines = 1) },
-                modifier = Modifier.testTag("parent_tab_challan")
-            )
-            Tab(
-                selected = selectedTab == 3,
-                onClick = { selectedTab = 3 },
-                text = { Text("Notices", fontSize = 12.sp, maxLines = 1) },
-                modifier = Modifier.testTag("parent_tab_notices")
-            )
-            Tab(
-                selected = selectedTab == 4,
-                onClick = { selectedTab = 4 },
-                text = { Text("Exams (${childExamMarks.size})", fontSize = 12.sp, maxLines = 1) },
-                modifier = Modifier.testTag("parent_tab_exams")
-            )
-        }
+        AnimatedContent(
+            targetState = selectedSection,
+            transitionSpec = {
+                fadeIn(animationSpec = tween(140)).togetherWith(fadeOut(animationSpec = tween(110)))
+            },
+            label = "parent_tab_anim"
+        ) { activeTab ->
+        when (activeTab) {
+            null -> {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(16.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    item {
+                        PortalWelcomeBanner(
+                            greetingName = currentUser.name,
+                            contextPillLabel = selectedChild?.let { "${it.fullName} • ${it.className}" } ?: "Family Portal",
+                            subtitle = selectedChild?.let { "Adm #${it.admissionNumber} • ${it.quranLevel}" } ?: "والدین و سرپرست",
+                            gradientColors = listOf(EmeraldDeep, EmeraldPrimary, Color(0xFF0F766E)),
+                            onContextPillClick = if (myChildren.size > 1) {
+                                { showChildSwitcherDialog = true }
+                            } else null,
+                            contextPillTag = "parent_child_switcher_pill",
+                            trailingActionContent = {
+                                if (selectedChild != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.White.copy(alpha = 0.22f),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { showChildDigitalIdCard = true }
+                                            .testTag("parent_digital_id_card_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(Icons.Default.Badge, contentDescription = "QR ID", tint = Color.White, modifier = Modifier.size(15.dp))
+                                            Text("QR ID", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
 
-        when (selectedTab) {
+                    if (selectedChild?.status == StudentStatus.COMPLETED) {
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.WorkspacePremium,
+                                            contentDescription = null,
+                                            tint = Color(0xFF92400E),
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "MashaAllah! Course Completed",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = Color(0xFF78350F)
+                                            )
+                                            Text(
+                                                text = selectedChild?.completedCourse?.ifBlank { selectedChild?.quranLevel ?: "" } ?: "",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color(0xFF92400E)
+                                            )
+                                        }
+                                    }
+                                    Button(
+                                        onClick = { showChildCertificatePreview = true },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF0B4F32),
+                                            contentColor = Color.White
+                                        ),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("parent_view_certificate_btn")
+                                    ) {
+                                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Sanad PDF", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            PortalMenuGridCard(
+                                title = "Daily Logs",
+                                subtitle = "Quran, Namaz, Qaida",
+                                icon = Icons.Default.AutoStories,
+                                accentColor = Color(0xFF0EA5E9),
+                                badgeText = "${childProgress.size + childNamazLogs.size + childQaidaLogs.size}",
+                                onClick = { selectedSection = 0 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_logs")
+                            )
+                            PortalMenuGridCard(
+                                title = "Att & Calendar",
+                                subtitle = "Dots & Holidays",
+                                icon = Icons.Default.CalendarMonth,
+                                accentColor = Color(0xFF2563EB),
+                                badgeText = if (holidays.isNotEmpty()) "${holidays.size} Hol" else null,
+                                onClick = { selectedSection = 1 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_att_leave")
+                            )
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            PortalMenuGridCard(
+                                title = "Fee Challan",
+                                subtitle = if (unpaidChallansCount > 0) "$unpaidChallansCount Due" else "All Clear",
+                                icon = Icons.Default.ReceiptLong,
+                                accentColor = Color(0xFFEC4899),
+                                badgeText = if (unpaidChallansCount > 0) "$unpaidChallansCount DUE" else "${childChallans.size}",
+                                showLiveDot = unpaidChallansCount > 0,
+                                onClick = { selectedSection = 2 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_challan")
+                            )
+                            PortalMenuGridCard(
+                                title = "Notices & Alerts",
+                                subtitle = "Last-Date & Circulars",
+                                icon = Icons.Default.Campaign,
+                                accentColor = Color(0xFF16A34A),
+                                badgeText = "${announcements.size}",
+                                onClick = { selectedSection = 3 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_notices")
+                            )
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            PortalMenuGridCard(
+                                title = "Exam Results",
+                                subtitle = "Marks & Result Card",
+                                icon = Icons.Default.Assessment,
+                                accentColor = Color(0xFFF59E0B),
+                                badgeText = "${childExamMarks.size}",
+                                onClick = { selectedSection = 4 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_exams")
+                            )
+                            PortalMenuGridCard(
+                                title = "Online Classes",
+                                subtitle = "Live Join & Study",
+                                icon = Icons.Default.VideoCall,
+                                accentColor = Color(0xFF7C3AED),
+                                badgeText = if (hasLiveOnlineClass) "LIVE" else "${childOnlineClasses.size}",
+                                showLiveDot = hasLiveOnlineClass,
+                                onClick = { selectedSection = 5 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_online")
+                            )
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            PortalMenuGridCard(
+                                title = "Quran & Duas",
+                                subtitle = "Tap Word Recite",
+                                icon = Icons.Default.MenuBook,
+                                accentColor = Color(0xFF059669),
+                                badgeText = "AUDIO",
+                                onClick = { selectedSection = 6 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_learn")
+                            )
+                            PortalMenuGridCard(
+                                title = "Apply Leave",
+                                subtitle = "Chutti Application",
+                                icon = Icons.Default.EventBusy,
+                                accentColor = Color(0xFFF97316),
+                                badgeText = if (childLeaves.isNotEmpty()) "${childLeaves.size}" else null,
+                                onClick = { showSubmitLeaveDialog = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_home_apply_leave_btn")
+                            )
+                        }
+                    }
+                }
+            }
+
             0 -> {
                 Column(modifier = Modifier.fillMaxSize()) {
                     LazyRow(
@@ -482,7 +623,7 @@ fun ParentPortalMainScreen(
                 val percent = if (totalAtt > 0) (presentAtt.toDouble() / totalAtt) * 100.0 else 100.0
 
                 LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -504,22 +645,41 @@ fun ParentPortalMainScreen(
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFFD1E7DD))
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFFD1FAE5))
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column {
-                                    Text("Overall Attendance Rate", style = MaterialTheme.typography.labelMedium, color = Color(0xFF0F5132))
-                                    Text(String.format(Locale.US, "%.0f%%", percent), style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = Color(0xFF0F5132))
-                                    Text("$presentAtt Present of $totalAtt Days", style = MaterialTheme.typography.bodySmall, color = Color(0xFF0F5132))
+                            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text("Overall Attendance Rate", style = MaterialTheme.typography.labelMedium, color = Color(0xFF065F46))
+                                        Text(String.format(Locale.US, "%.0f%%", percent), style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = Color(0xFF064E3B))
+                                        Text("$presentAtt Present of $totalAtt Days", style = MaterialTheme.typography.bodySmall, color = Color(0xFF065F46))
+                                    }
+                                    Icon(Icons.Default.FactCheck, contentDescription = null, tint = Color(0xFF065F46), modifier = Modifier.size(36.dp))
                                 }
-                                Icon(Icons.Default.FactCheck, contentDescription = null, tint = Color(0xFF0F5132), modifier = Modifier.size(36.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
+                                AnimatedEmeraldProgressBar(
+                                    progress = (percent / 100.0).toFloat(),
+                                    trackColor = Color(0xFF065F46).copy(alpha = 0.16f),
+                                    fillColor = Color(0xFF059669),
+                                    height = 8.dp
+                                )
                             }
                         }
+                    }
+
+                    item {
+                        AttendanceCalendarCard(
+                            studentName = selectedChild?.fullName ?: "Student",
+                            attendanceRecords = childAttendance,
+                            holidays = holidays,
+                            leaveRequests = childLeaves,
+                            isAdmin = false
+                        )
                     }
 
                     item {
@@ -871,7 +1031,35 @@ fun ParentPortalMainScreen(
                     }
                 }
             }
+
+            5 -> {
+                val activeChild = selectedChild
+                if (activeChild != null) {
+                    ParentOnlineClassesView(
+                        sessions = childOnlineClasses,
+                        childName = activeChild.fullName,
+                        className = activeChild.className,
+                        viewModel = viewModel,
+                        linkedStudentIds = listOf(activeChild.id)
+                    )
+                }
+            }
+
+            6 -> {
+                IslamicLibraryPortalScreen(
+                    portalSubtitle = "Learn Quran, Madni Qaida, Namaz & Masnoon Duas Together",
+                    showHeroHeader = false
+                )
+            }
         }
+        }
+    }
+
+    if (showChildDigitalIdCard && selectedChild != null) {
+        StudentDigitalIdCardDialog(
+            student = selectedChild!!,
+            onDismiss = { showChildDigitalIdCard = false }
+        )
     }
 
     challanForOnlineQrPay?.let { ch ->
@@ -897,6 +1085,53 @@ fun ParentPortalMainScreen(
                 viewModel.submitLeaveRequest(studentId, leaveType, fromDate, toDate, reason) {
                     showSubmitLeaveDialog = false
                 }
+            }
+        )
+    }
+
+    if (showChildSwitcherDialog && myChildren.size > 1) {
+        AlertDialog(
+            onDismissRequest = { showChildSwitcherDialog = false },
+            icon = { Icon(Icons.Default.FamilyRestroom, contentDescription = null) },
+            title = { Text("Select Linked Child", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    myChildren.forEach { child ->
+                        val isChosen = selectedChild?.id == child.id
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isChosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    selectedChild = child
+                                    showChildSwitcherDialog = false
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(child.fullName, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = "Adm #${child.admissionNumber} • ${child.className}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isChosen) {
+                                    Icon(Icons.Default.CheckCircle, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showChildSwitcherDialog = false }) { Text("Close") }
             }
         )
     }

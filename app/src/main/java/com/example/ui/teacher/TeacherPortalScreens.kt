@@ -1,9 +1,19 @@
 package com.example.ui.teacher
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -11,6 +21,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -18,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.models.*
 import com.example.ui.AcademyViewModel
+import com.example.ui.admin.CreateOrEditExamDialog
 import com.example.ui.admin.EditMadniQaidaLogDialog
 import com.example.ui.admin.EditNamazLogDialog
 import com.example.ui.admin.EditQuranLessonDialog
@@ -29,10 +41,17 @@ import com.example.ui.admin.RecordMadniQaidaLogDialog
 import com.example.ui.admin.RecordNamazLogDialog
 import com.example.ui.admin.RecordQuranLessonDialog
 import com.example.ui.admin.UploadBatchExamMarksDialog
+import com.example.ui.components.AttendanceCalendarCard
 import com.example.ui.components.EmptyPlaceholderCard
+import com.example.ui.components.IslamicLibraryPortalScreen
 import com.example.ui.components.LeaveRequestCardItem
+import com.example.ui.components.OnlineClassesManagementView
+import com.example.ui.components.PortalMenuGridCard
+import com.example.ui.components.PortalSubScreenBackBar
+import com.example.ui.components.PortalWelcomeBanner
 import com.example.ui.components.ReviewLeaveDialog
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.StudentDigitalIdCardDialog
 import kotlinx.coroutines.flow.flowOf
 import java.text.SimpleDateFormat
 import java.util.*
@@ -51,6 +70,9 @@ fun TeacherPortalMainScreen(
     val allLeaves by viewModel.leaveRequestsList.collectAsState(initial = emptyList())
     val allExams by viewModel.exams.collectAsState(initial = emptyList())
     val allExamMarks by viewModel.examMarks.collectAsState(initial = emptyList())
+    val allOnlineClasses by viewModel.onlineClasses.collectAsState(initial = emptyList())
+    val holidays by viewModel.holidays.collectAsState(initial = emptyList())
+    val allAttendance by viewModel.allAttendance.collectAsState(initial = emptyList())
 
     // Strictly isolate to classes & students assigned to this authenticated Teacher ONLY
     val assignedClasses = remember(allClasses, currentUser) {
@@ -106,11 +128,21 @@ fun TeacherPortalMainScreen(
     val teacherMarksByExam = remember(allExamMarks, myStudentIds) {
         allExamMarks.filter { it.studentId in myStudentIds }.groupBy { it.examId }
     }
+    val teacherOnlineClasses = remember(allOnlineClasses, assignedClsIds) {
+        allOnlineClasses.filter { it.classId in assignedClsIds }
+    }
+    val hasLiveOnlineClass = remember(teacherOnlineClasses) {
+        teacherOnlineClasses.any { it.status == OnlineClassStatus.LIVE_NOW }
+    }
 
-    var selectedTab by remember { mutableStateOf(0) }
+    var selectedSection by remember { mutableStateOf<Int?>(null) } // null = 2-Column Home Grid
+    var attCalendarMode by remember { mutableStateOf(false) }
+    var selectedCalendarStudent by remember { mutableStateOf<Student?>(null) }
     var selectedLogSubTab by remember { mutableStateOf(0) } // 0: Quran, 1: Namaz, 2: Madni Qaida
     var teacherExamTypeFilter by remember { mutableStateOf<ExamType?>(null) }
     var examForMarksUpload by remember { mutableStateOf<AcademyExam?>(null) }
+    var showCreateExamDialog by remember { mutableStateOf(false) }
+    var editingTeacherExam by remember { mutableStateOf<AcademyExam?>(null) }
 
     var showLessonDialog by remember { mutableStateOf(false) }
     var editingProgress by remember { mutableStateOf<QuranProgressRecord?>(null) }
@@ -129,6 +161,16 @@ fun TeacherPortalMainScreen(
     var selectedClassForAtt by remember { mutableStateOf<AcademyClass?>(null) }
     var selectedAttDate by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
     var showClearAttConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(teacherStudents) {
+        if (selectedCalendarStudent == null || teacherStudents.none { it.id == selectedCalendarStudent?.id }) {
+            selectedCalendarStudent = teacherStudents.firstOrNull()
+        }
+    }
+
+    BackHandler(enabled = selectedSection != null) {
+        selectedSection = null
+    }
 
     LaunchedEffect(assignedClasses) {
         if (selectedClassForAtt == null || assignedClasses.none { it.id == selectedClassForAtt?.id }) {
@@ -168,6 +210,17 @@ fun TeacherPortalMainScreen(
         }
     }
 
+    val attDateHoliday = remember(holidays, selectedAttDate) {
+        holidays.firstOrNull { it.date.trim() == selectedAttDate.trim() }
+    }
+    val isAttDateSunday = remember(selectedAttDate) {
+        runCatching {
+            val d = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(selectedAttDate.trim())
+            if (d != null) Calendar.getInstance().apply { time = d }.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY
+            else false
+        }.getOrDefault(false)
+    }
+
     if (showClearAttConfirm && selectedClassForAtt != null) {
         AlertDialog(
             onDismissRequest = { showClearAttConfirm = false },
@@ -197,7 +250,7 @@ fun TeacherPortalMainScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         floatingActionButton = {
-            if (selectedTab == 2 && teacherStudents.isNotEmpty()) {
+            if (selectedSection == 2 && teacherStudents.isNotEmpty()) {
                 val (fabLabel, fabTag, onFabClick) = when (selectedLogSubTab) {
                     1 -> Triple("Log Namaz", "teacher_log_namaz_fab") { showNamazDialog = true }
                     2 -> Triple("Log Qaida", "teacher_log_qaida_fab") { showQaidaDialog = true }
@@ -209,6 +262,16 @@ fun TeacherPortalMainScreen(
                     text = { Text(fabLabel) },
                     modifier = Modifier.testTag(fabTag)
                 )
+            } else if (selectedSection == 4 && assignedClasses.isNotEmpty()) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        editingTeacherExam = null
+                        showCreateExamDialog = true
+                    },
+                    icon = { Icon(Icons.Default.Add, contentDescription = "Add Test or Exam") },
+                    text = { Text("Add Test / Exam") },
+                    modifier = Modifier.testTag("teacher_add_exam_fab")
+                )
             }
         }
     ) { padding ->
@@ -217,86 +280,222 @@ fun TeacherPortalMainScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text(
-                            text = "Teacher Portal (Isolated Session)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = currentUser.name,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = "${assignedClasses.size} Assigned Halaqahs • ${teacherStudents.size} Assigned Students",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Default.School,
-                        contentDescription = null,
-                        modifier = Modifier.size(36.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+            if (selectedSection != null) {
+                val (sectionTitle, sectionSub) = when (selectedSection) {
+                    0 -> "Assigned Students" to "${teacherStudents.size} Students in ${assignedClasses.size} Halaqahs"
+                    1 -> "Attendance & Calendar" to "Daily Marking & Monthly Color Dots"
+                    2 -> "Sabaq & Tarbiyah Logs" to "Quran, Namaz & Madni Qaida"
+                    3 -> "Student Leave Requests" to "$pendingLeavesCount Pending Approval"
+                    4 -> "Exams & Marks" to "${teacherExams.size} Scheduled Assessments"
+                    5 -> "Online Live Classes" to "In-App Studio & Meet Links"
+                    else -> "Quran, Qaida & Duas" to "Tap Arabic Word to Recite"
                 }
-            }
-
-            ScrollableTabRow(
-                selectedTabIndex = selectedTab,
-                edgePadding = 8.dp
-            ) {
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    text = { Text("Students (${teacherStudents.size})", fontSize = 11.sp, maxLines = 1) },
-                    modifier = Modifier.testTag("teacher_tab_students")
-                )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    text = { Text("Attendance", fontSize = 11.sp, maxLines = 1) },
-                    modifier = Modifier.testTag("teacher_tab_attendance")
-                )
-                Tab(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    text = { Text("Logs", fontSize = 11.sp, maxLines = 1) },
-                    modifier = Modifier.testTag("teacher_tab_logs")
-                )
-                Tab(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    text = {
-                        Text(
-                            text = if (pendingLeavesCount > 0) "Leaves ($pendingLeavesCount)" else "Leaves",
-                            fontSize = 11.sp,
-                            maxLines = 1
-                        )
-                    },
-                    modifier = Modifier.testTag("teacher_tab_leaves")
-                )
-                Tab(
-                    selected = selectedTab == 4,
-                    onClick = { selectedTab = 4 },
-                    text = { Text("Exams (${teacherExams.size})", fontSize = 11.sp, maxLines = 1) },
-                    modifier = Modifier.testTag("teacher_tab_exams")
+                PortalSubScreenBackBar(
+                    title = sectionTitle,
+                    subtitle = sectionSub,
+                    onBack = { selectedSection = null }
                 )
             }
 
-            when (selectedTab) {
+            AnimatedContent(
+                targetState = selectedSection,
+                transitionSpec = {
+                    fadeIn(animationSpec = tween(140)).togetherWith(fadeOut(animationSpec = tween(110)))
+                },
+                label = "teacher_tab_anim"
+            ) { activeTab ->
+            when (activeTab) {
+                null -> {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(16.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item {
+                            PortalWelcomeBanner(
+                                greetingName = currentUser.name,
+                                contextPillLabel = "${assignedClasses.size} Halaqahs • ${teacherStudents.size} Students",
+                                subtitle = "Teacher Faculty Portal • اساتذہ کرام",
+                                gradientColors = listOf(Color(0xFF1E1B4B), Color(0xFF4338CA), Color(0xFF0A5C3E))
+                            )
+                        }
+
+                        if (pendingLeavesCount > 0 || holidays.isNotEmpty()) {
+                            item {
+                                val nextHoliday = holidays.firstOrNull()
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (pendingLeavesCount > 0) Color(0xFFFEF3C7) else Color(0xFFEFF6FF),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (pendingLeavesCount > 0) Color(0xFFF59E0B) else Color(0xFF93C5FD)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            if (pendingLeavesCount > 0) {
+                                                selectedSection = 3
+                                            } else {
+                                                attCalendarMode = true
+                                                selectedSection = 1
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (pendingLeavesCount > 0) Icons.Default.PendingActions else Icons.Default.EventAvailable,
+                                            contentDescription = null,
+                                            tint = if (pendingLeavesCount > 0) Color(0xFFB45309) else Color(0xFF2563EB)
+                                        )
+                                        Text(
+                                            text = if (pendingLeavesCount > 0) {
+                                                "$pendingLeavesCount leave request(s) awaiting your approval • Tap to review"
+                                            } else {
+                                                "Academy Holiday: ${nextHoliday?.title} (${nextHoliday?.date}) — ${nextHoliday?.reason}"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color(0xFF1F2937),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF6B7280))
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                PortalMenuGridCard(
+                                    title = "Students",
+                                    subtitle = "${teacherStudents.size} Assigned",
+                                    icon = Icons.Default.People,
+                                    accentColor = Color(0xFF0EA5E9),
+                                    badgeText = "${teacherStudents.size}",
+                                    onClick = { selectedSection = 0 },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_students")
+                                )
+                                PortalMenuGridCard(
+                                    title = "Attendance",
+                                    subtitle = "Mark Register",
+                                    icon = Icons.Default.FactCheck,
+                                    accentColor = Color(0xFF16A34A),
+                                    onClick = {
+                                        attCalendarMode = false
+                                        selectedSection = 1
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_attendance")
+                                )
+                            }
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                PortalMenuGridCard(
+                                    title = "Sabaq & Logs",
+                                    subtitle = "Quran, Namaz, Qaida",
+                                    icon = Icons.Default.AutoStories,
+                                    accentColor = Color(0xFF7C3AED),
+                                    badgeText = "${teacherProgressList.size + teacherNamazList.size + teacherQaidaList.size}",
+                                    onClick = { selectedSection = 2 },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_logs")
+                                )
+                                PortalMenuGridCard(
+                                    title = "Leave Requests",
+                                    subtitle = "Review & Approve",
+                                    icon = Icons.Default.EventBusy,
+                                    accentColor = Color(0xFFF59E0B),
+                                    badgeText = if (pendingLeavesCount > 0) "$pendingLeavesCount" else "${teacherLeavesList.size}",
+                                    showLiveDot = pendingLeavesCount > 0,
+                                    onClick = { selectedSection = 3 },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_leaves")
+                                )
+                            }
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                PortalMenuGridCard(
+                                    title = "Exams & Marks",
+                                    subtitle = "Tests, Mid & Final",
+                                    icon = Icons.Default.Assessment,
+                                    accentColor = Color(0xFFEC4899),
+                                    badgeText = "${teacherExams.size}",
+                                    onClick = { selectedSection = 4 },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_exams")
+                                )
+                                PortalMenuGridCard(
+                                    title = "Online Classes",
+                                    subtitle = "Live Classroom",
+                                    icon = Icons.Default.VideoCall,
+                                    accentColor = Color(0xFF2563EB),
+                                    badgeText = if (hasLiveOnlineClass) "LIVE" else "${teacherOnlineClasses.size}",
+                                    showLiveDot = hasLiveOnlineClass,
+                                    onClick = { selectedSection = 5 },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_online")
+                                )
+                            }
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                PortalMenuGridCard(
+                                    title = "Quran & Duas",
+                                    subtitle = "Tap Word Recite",
+                                    icon = Icons.Default.MenuBook,
+                                    accentColor = Color(0xFF059669),
+                                    badgeText = "AUDIO",
+                                    onClick = { selectedSection = 6 },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_learn")
+                                )
+                                PortalMenuGridCard(
+                                    title = "Att Calendar",
+                                    subtitle = "${holidays.size} Holidays • Dots",
+                                    icon = Icons.Default.CalendarMonth,
+                                    accentColor = Color(0xFFF97316),
+                                    badgeText = "${holidays.size}",
+                                    onClick = {
+                                        attCalendarMode = true
+                                        selectedSection = 1
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_att_calendar")
+                                )
+                            }
+                        }
+                    }
+                }
                 0 -> {
                     if (teacherStudents.isEmpty()) {
                         EmptyPlaceholderCard(
@@ -305,59 +504,157 @@ fun TeacherPortalMainScreen(
                             icon = Icons.Default.People
                         )
                     } else {
+                        var studentForIdCard by remember { mutableStateOf<Student?>(null) }
                         LazyColumn(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             contentPadding = PaddingValues(16.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(teacherStudents, key = { it.id }) { student ->
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { studentForIdCard = student },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 1.dp,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
                                 ) {
-                                    Column(modifier = Modifier.padding(14.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                            contentAlignment = Alignment.Center
                                         ) {
                                             Text(
-                                                text = student.fullName,
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                                text = student.fullName.trim().take(1).uppercase(Locale.US),
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
                                             )
-                                            StatusBadge(student.quranLevel, Color(0xFFD1E7DD), Color(0xFF0F5132))
                                         }
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "Adm #${student.admissionNumber} • S/o ${student.guardianName}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = "Halaqah: ${student.className}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = student.fullName,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                StatusBadge(student.quranLevel, Color(0xFFD1FAE5), Color(0xFF065F46))
+                                            }
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Text(
+                                                text = "Adm #${student.admissionNumber} • S/o ${student.guardianName}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = "Halaqah: ${student.className}",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
+                        studentForIdCard?.let { st ->
+                            StudentDigitalIdCardDialog(
+                                student = st,
+                                onDismiss = { studentForIdCard = null }
+                            )
+                        }
                     }
                 }
                 1 -> {
-                    if (assignedClasses.isEmpty()) {
-                        EmptyPlaceholderCard(
-                            title = "No assigned classes",
-                            subtitle = "Attendance can only be marked for Halaqahs assigned to your account.",
-                            icon = Icons.Default.FactCheck
-                        )
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(16.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
+                            FilterChip(
+                                selected = !attCalendarMode,
+                                onClick = { attCalendarMode = false },
+                                leadingIcon = { Icon(Icons.Default.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Mark Register") }
+                            )
+                            FilterChip(
+                                selected = attCalendarMode,
+                                onClick = { attCalendarMode = true },
+                                leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Student Calendar") },
+                                modifier = Modifier.testTag("teacher_att_calendar_chip")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        if (attCalendarMode) {
+                            if (teacherStudents.isEmpty()) {
+                                EmptyPlaceholderCard(
+                                    title = "No students assigned yet",
+                                    subtitle = "Once students are assigned to your Halaqah, you can inspect their attendance calendar here.",
+                                    icon = Icons.Default.CalendarMonth
+                                )
+                            } else {
+                                val calStudent = selectedCalendarStudent ?: teacherStudents.first()
+                                val calStudentAtt = remember(allAttendance, calStudent) {
+                                    allAttendance.filter { it.studentId == calStudent.id }
+                                }
+                                val calStudentLeaves = remember(teacherLeavesList, calStudent) {
+                                    teacherLeavesList.filter { it.studentId == calStudent.id }
+                                }
+
+                                LazyColumn(
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    contentPadding = PaddingValues(bottom = 16.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    item {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(teacherStudents, key = { it.id }) { st ->
+                                                FilterChip(
+                                                    selected = calStudent.id == st.id,
+                                                    onClick = { selectedCalendarStudent = st },
+                                                    label = { Text(st.fullName) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        AttendanceCalendarCard(
+                                            studentName = calStudent.fullName,
+                                            attendanceRecords = calStudentAtt,
+                                            holidays = holidays,
+                                            leaveRequests = calStudentLeaves,
+                                            isAdmin = false
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (assignedClasses.isEmpty()) {
+                            EmptyPlaceholderCard(
+                                title = "No assigned classes",
+                                subtitle = "Attendance can only be marked for Halaqahs assigned to your account.",
+                                icon = Icons.Default.FactCheck
+                            )
+                        } else {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -378,6 +675,50 @@ fun TeacherPortalMainScreen(
                                         Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("Clear Date", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+
+                            if (attDateHoliday != null) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFDBEAFE),
+                                    border = BorderStroke(1.dp, Color(0xFF2563EB)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.EventAvailable, contentDescription = null, tint = Color(0xFF1D4ED8), modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = "Academy Holiday: ${attDateHoliday.title} — ${attDateHoliday.reason}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color(0xFF1E3A8A)
+                                        )
+                                    }
+                                }
+                            } else if (isAttDateSunday) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFFFEDD5),
+                                    border = BorderStroke(1.dp, Color(0xFFF97316)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Weekend, contentDescription = null, tint = Color(0xFFC2410C), modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = "Sunday Weekly Off — No regular Academy classes on $selectedAttDate.",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color(0xFF9A3412)
+                                        )
                                     }
                                 }
                             }
@@ -660,16 +1001,39 @@ fun TeacherPortalMainScreen(
                             }
                         }
 
+                        if (assignedClasses.isNotEmpty()) {
+                            Button(
+                                onClick = {
+                                    editingTeacherExam = null
+                                    showCreateExamDialog = true
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .testTag("teacher_add_exam_btn"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Create New Test / Mid / Final Exam")
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+
                         if (filteredTeacherExams.isEmpty()) {
                             EmptyPlaceholderCard(
                                 title = "No scheduled exams for your classes",
-                                subtitle = "Once Administration schedules a Test, Mid Exam, or Final Exam for your Halaqah, you can upload student marks here.",
+                                subtitle = if (assignedClasses.isEmpty()) {
+                                    "No Halaqah is assigned to you yet. Once Administration assigns your class, you can create Tests, Mid Exams, or Final Exams here."
+                                } else {
+                                    "Tap 'Create New Test / Mid / Final Exam' above to schedule an exam for your assigned class and upload student marks."
+                                },
                                 icon = Icons.Default.Assessment
                             )
                         } else {
                             LazyColumn(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 88.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 item {
@@ -685,7 +1049,7 @@ fun TeacherPortalMainScreen(
                                         ) {
                                             Icon(Icons.Default.EditNote, contentDescription = null, tint = Color(0xFF0369A1))
                                             Text(
-                                                text = "Teacher Marks Upload Only: Upload/update marks for your assigned classes. Exam creation & deletion remain Admin-only.",
+                                                text = "Schedule Tests, Mid Exams, or Final Exams for your assigned classes and upload student marks. (Exam/mark deletion remains Admin-only.)",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = Color(0xFF0C4A6E)
                                             )
@@ -731,18 +1095,36 @@ fun TeacherPortalMainScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Spacer(modifier = Modifier.height(10.dp))
-                                            Button(
-                                                onClick = { examForMarksUpload = exam },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("teacher_upload_marks_btn_${exam.id}"),
-                                                shape = RoundedCornerShape(10.dp)
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    if (examMarks.isEmpty()) "Upload Class Marks" else "Upload / Update Marks (${examMarks.size}/${classStudents.size})"
-                                                )
+                                                Button(
+                                                    onClick = { examForMarksUpload = exam },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("teacher_upload_marks_btn_${exam.id}"),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        if (examMarks.isEmpty()) "Upload Marks" else "Update Marks (${examMarks.size}/${classStudents.size})",
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        editingTeacherExam = exam
+                                                        showCreateExamDialog = true
+                                                    },
+                                                    modifier = Modifier.testTag("teacher_edit_exam_btn_${exam.id}"),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Edit, contentDescription = "Edit Exam", modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Edit")
+                                                }
                                             }
                                         }
                                     }
@@ -751,6 +1133,22 @@ fun TeacherPortalMainScreen(
                         }
                     }
                 }
+
+                5 -> {
+                    OnlineClassesManagementView(
+                        viewModel = viewModel,
+                        assignedClassesOverride = assignedClasses,
+                        isTeacherMode = true
+                    )
+                }
+
+                6 -> {
+                    IslamicLibraryPortalScreen(
+                        portalSubtitle = "Learn & Teach Quran, Madni Qaida, Namaz & Masnoon Duas",
+                        showHeroHeader = false
+                    )
+                }
+            }
             }
         }
     }
@@ -928,6 +1326,38 @@ fun TeacherPortalMainScreen(
                     remarksMap = remarksMap
                 ) {
                     examForMarksUpload = null
+                }
+            }
+        )
+    }
+
+    if (showCreateExamDialog && assignedClasses.isNotEmpty()) {
+        CreateOrEditExamDialog(
+            classes = if (editingTeacherExam != null) {
+                assignedClasses.filter { it.id == editingTeacherExam!!.classId }.ifEmpty { assignedClasses }
+            } else {
+                assignedClasses
+            },
+            existingExam = editingTeacherExam,
+            onDismiss = {
+                showCreateExamDialog = false
+                editingTeacherExam = null
+            },
+            onSave = { title, type, subject, classId, term, date, totalMarks, passingMarks, instructions ->
+                viewModel.createOrUpdateExam(
+                    existingId = editingTeacherExam?.id,
+                    title = title,
+                    examType = type,
+                    subjectName = subject,
+                    classId = classId,
+                    academicTerm = term,
+                    examDate = date,
+                    totalMarks = totalMarks,
+                    passingMarks = passingMarks,
+                    instructions = instructions
+                ) {
+                    showCreateExamDialog = false
+                    editingTeacherExam = null
                 }
             }
         )

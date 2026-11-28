@@ -874,4 +874,415 @@ object FirestoreCloudMappers {
             "updatedAt" to FieldValue.serverTimestamp()
         )
     }
+
+    fun DocumentSnapshot.toAcademyNotification(): AcademyNotification? {
+        if (!exists()) return null
+        val categoryStr = getString("category") ?: "GENERAL"
+        val category = runCatching {
+            NotificationCategory.valueOf(categoryStr)
+        }.getOrDefault(NotificationCategory.GENERAL)
+        val rolesList = getStringList("targetRoles")
+            .filter { it in listOf("ADMIN", "TEACHER", "PARENT") }
+            .distinct()
+        return AcademyNotification(
+            id = getString("notificationId") ?: id,
+            title = getString("title") ?: "Academy Notification",
+            message = getString("message") ?: "",
+            category = category,
+            targetRoles = if (rolesList.isNotEmpty()) rolesList.joinToString(",") else "ADMIN",
+            targetStudentId = getString("targetStudentId") ?: "",
+            targetClassId = getString("targetClassId") ?: "",
+            targetTeacherId = getString("targetTeacherId") ?: "",
+            actorRole = getString("actorRole") ?: "ADMIN",
+            actorName = getString("actorName") ?: "",
+            actorUid = getString("actorUid") ?: "",
+            isRead = false,
+            createdAt = getEpochMillis("createdAt")
+        )
+    }
+
+    fun buildNotificationRecipientScopes(
+        rolesList: List<String>,
+        targetStudentId: String,
+        targetClassId: String,
+        targetTeacherId: String
+    ): List<String> {
+        val cleanSid = targetStudentId.trim()
+        val cleanCid = targetClassId.trim()
+        val cleanTid = targetTeacherId.trim()
+        val isBroadcast = cleanSid.isBlank() && cleanCid.isBlank() && cleanTid.isBlank()
+        val scopes = linkedSetOf("${ACADEMY_ID}_ADMIN")
+        if ("TEACHER" in rolesList) {
+            if (cleanTid.isNotBlank()) scopes.add("${ACADEMY_ID}_TEACHER_${sanitizeId(cleanTid)}")
+            if (cleanCid.isNotBlank()) scopes.add("${ACADEMY_ID}_TEACHER_CLASS_${sanitizeId(cleanCid)}")
+            if (isBroadcast) scopes.add("${ACADEMY_ID}_BROADCAST_TEACHER")
+        }
+        if ("PARENT" in rolesList) {
+            if (cleanSid.isNotBlank()) scopes.add("${ACADEMY_ID}_STUDENT_${sanitizeId(cleanSid)}")
+            if (isBroadcast) scopes.add("${ACADEMY_ID}_BROADCAST_PARENT")
+        }
+        return scopes.toList().take(10)
+    }
+
+    fun buildNotificationPayload(
+        n: AcademyNotification,
+        adminUid: String,
+        actorUid: String,
+        existingCreatedAt: Timestamp? = null
+    ): Map<String, Any> {
+        val rolesList = n.targetRoles.split(",")
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { it in listOf("ADMIN", "TEACHER", "PARENT") }
+            .distinct()
+            .ifEmpty { listOf("ADMIN") }
+        val safeActorRole = n.actorRole.trim().uppercase(Locale.US).let {
+            if (it in listOf("ADMIN", "TEACHER", "PARENT")) it else "ADMIN"
+        }
+        val cleanSid = n.targetStudentId.trim().take(128)
+        val cleanCid = n.targetClassId.trim().take(128)
+        val cleanTid = n.targetTeacherId.trim().take(128)
+        val scopes = buildNotificationRecipientScopes(
+            rolesList = rolesList,
+            targetStudentId = cleanSid,
+            targetClassId = cleanCid,
+            targetTeacherId = cleanTid
+        )
+        return mapOf(
+            "notificationId" to sanitizeId(n.id),
+            "academyId" to ACADEMY_ID,
+            "adminUid" to adminUid,
+            "title" to n.title.trim().take(150).ifBlank { "Academy Notification" },
+            "message" to n.message.trim().take(600).ifBlank { "Update posted" },
+            "category" to n.category.name,
+            "targetRoles" to rolesList,
+            "targetStudentId" to cleanSid,
+            "targetClassId" to cleanCid,
+            "targetTeacherId" to cleanTid,
+            "recipientScopes" to scopes,
+            "actorRole" to safeActorRole,
+            "actorName" to n.actorName.trim().take(120),
+            "actorUid" to actorUid.ifBlank { adminUid }.take(128),
+            "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toOnlineClassSession(): OnlineClassSession? {
+        if (!exists()) return null
+        val platform = runCatching {
+            OnlineClassPlatform.valueOf(getString("platform") ?: "GOOGLE_MEET")
+        }.getOrDefault(OnlineClassPlatform.GOOGLE_MEET)
+        val status = runCatching {
+            OnlineClassStatus.valueOf(getString("status") ?: "SCHEDULED")
+        }.getOrDefault(OnlineClassStatus.SCHEDULED)
+        return OnlineClassSession(
+            id = getString("sessionId") ?: id,
+            title = getString("title") ?: "Online Quran Class",
+            classId = getString("classId") ?: "",
+            className = getString("className") ?: "Halaqah",
+            teacherId = getString("teacherId") ?: "",
+            teacherName = getString("teacherName") ?: "",
+            platform = platform,
+            meetingLink = getString("meetingLink") ?: "",
+            meetingCode = getString("meetingCode") ?: "",
+            scheduledDate = getString("scheduledDate") ?: "",
+            startTime = getString("startTime") ?: "",
+            endTime = getString("endTime") ?: "",
+            topicDescription = getString("topicDescription") ?: "",
+            status = status,
+            createdByRole = getString("createdByRole") ?: "ADMIN",
+            createdByName = getString("createdByName") ?: "",
+            createdAt = getEpochMillis("createdAt"),
+            updatedAt = getEpochMillis("updatedAt")
+        )
+    }
+
+    fun buildOnlineClassPayload(
+        s: OnlineClassSession,
+        adminUid: String,
+        existingCreatedAt: Timestamp? = null
+    ): Map<String, Any> {
+        val sid = sanitizeId(s.id)
+        val safeTitle = s.title.trim().take(150).let { if (it.length < 2) "Online Halaqah" else it }
+        val fallbackLink = if (s.platform == OnlineClassPlatform.IN_APP_LIVE) {
+            "https://live.hafizquranacademy.edu/room/$sid"
+        } else {
+            "https://meet.google.com/"
+        }
+        val safeLink = s.meetingLink.trim().take(600).let { if (it.length < 5) fallbackLink else it }
+        val safeCode = s.meetingCode.trim().take(80).ifBlank {
+            if (s.platform == OnlineClassPlatform.IN_APP_LIVE) {
+                "HQA-${sid.takeLast(6).uppercase(Locale.US)}"
+            } else {
+                ""
+            }
+        }
+        val safeDate = s.scheduledDate.trim().take(25).let { if (it.length < 8) "2026-01-01" else it }
+        val safeStart = s.startTime.trim().take(40).let { if (it.length < 2) "04:00 PM" else it }
+        val safeCreatorRole = s.createdByRole.trim().uppercase(Locale.US).let {
+            if (it in listOf("ADMIN", "TEACHER")) it else "ADMIN"
+        }
+        return mapOf(
+            "sessionId" to sid,
+            "academyId" to ACADEMY_ID,
+            "adminUid" to adminUid,
+            "title" to safeTitle,
+            "classId" to sanitizeId(s.classId),
+            "className" to s.className.trim().take(120).ifBlank { "Halaqah" },
+            "teacherId" to s.teacherId.trim().take(128),
+            "teacherName" to s.teacherName.trim().take(120),
+            "platform" to s.platform.name,
+            "meetingLink" to safeLink,
+            "meetingCode" to safeCode,
+            "scheduledDate" to safeDate,
+            "startTime" to safeStart,
+            "endTime" to s.endTime.trim().take(40),
+            "topicDescription" to s.topicDescription.trim().take(400),
+            "status" to s.status.name,
+            "createdByRole" to safeCreatorRole,
+            "createdByName" to s.createdByName.trim().take(120),
+            "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toClassroomRoomState(): ClassroomRoomState? {
+        if (!exists()) return null
+        val mode = runCatching {
+            ClassroomRecitationMode.valueOf(getString("recitationMode") ?: "SABAQ")
+        }.getOrDefault(ClassroomRecitationMode.SABAQ)
+        return ClassroomRoomState(
+            sessionId = getString("sessionId") ?: "",
+            classId = getString("classId") ?: "",
+            sabaqTitle = getString("sabaqTitle") ?: "",
+            sabaqFocusText = getString("sabaqFocusText") ?: "",
+            recitationMode = mode,
+            activeSpeakerUid = getString("activeSpeakerUid") ?: "",
+            activeSpeakerName = getString("activeSpeakerName") ?: "",
+            teacherMuteEpoch = getLong("teacherMuteEpoch") ?: 0L,
+            updatedAt = getEpochMillis("updatedAt")
+        )
+    }
+
+    fun buildClassroomRoomStatePayload(
+        state: ClassroomRoomState,
+        adminUid: String,
+        existingCreatedAt: Timestamp? = null
+    ): Map<String, Any> {
+        return mapOf(
+            "sessionId" to sanitizeId(state.sessionId),
+            "academyId" to ACADEMY_ID,
+            "adminUid" to adminUid,
+            "classId" to sanitizeId(state.classId),
+            "sabaqTitle" to state.sabaqTitle.trim().take(160),
+            "sabaqFocusText" to state.sabaqFocusText.trim().take(800),
+            "recitationMode" to state.recitationMode.name,
+            "activeSpeakerUid" to state.activeSpeakerUid.trim().take(128),
+            "activeSpeakerName" to state.activeSpeakerName.trim().take(120),
+            "teacherMuteEpoch" to state.teacherMuteEpoch.coerceAtLeast(0L),
+            "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toClassroomParticipant(): ClassroomParticipant? {
+        if (!exists()) return null
+        return ClassroomParticipant(
+            uid = getString("participantUid") ?: id,
+            sessionId = getString("sessionId") ?: "",
+            classId = getString("classId") ?: "",
+            displayName = getString("displayName") ?: "Member",
+            role = getString("role") ?: "PARENT",
+            linkedStudentIds = getStringList("linkedStudentIds"),
+            isMicOn = getBoolean("isMicOn") ?: false,
+            isCamOn = getBoolean("isCamOn") ?: false,
+            isHandRaised = getBoolean("isHandRaised") ?: false,
+            isPresentInRoom = getBoolean("isPresentInRoom") ?: true,
+            updatedAt = getEpochMillis("updatedAt")
+        )
+    }
+
+    fun buildClassroomParticipantPayload(
+        p: ClassroomParticipant,
+        adminUid: String,
+        existingCreatedAt: Timestamp? = null
+    ): Map<String, Any> {
+        val safeRole = p.role.trim().uppercase(Locale.US).let {
+            if (it in listOf("ADMIN", "TEACHER", "PARENT")) it else "PARENT"
+        }
+        return mapOf(
+            "participantUid" to sanitizeId(p.uid),
+            "sessionId" to sanitizeId(p.sessionId),
+            "academyId" to ACADEMY_ID,
+            "adminUid" to adminUid,
+            "classId" to sanitizeId(p.classId),
+            "displayName" to p.displayName.trim().take(120).ifBlank { "Member" },
+            "role" to safeRole,
+            "linkedStudentIds" to p.linkedStudentIds.map { sanitizeId(it) }.distinct().take(10),
+            "isMicOn" to p.isMicOn,
+            "isCamOn" to p.isCamOn,
+            "isHandRaised" to p.isHandRaised,
+            "isPresentInRoom" to p.isPresentInRoom,
+            "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toClassroomMessage(): ClassroomMessage? {
+        if (!exists()) return null
+        val type = runCatching {
+            ClassroomMessageType.valueOf(getString("messageType") ?: "CHAT")
+        }.getOrDefault(ClassroomMessageType.CHAT)
+        return ClassroomMessage(
+            id = getString("msgId") ?: id,
+            sessionId = getString("sessionId") ?: "",
+            classId = getString("classId") ?: "",
+            senderUid = getString("senderUid") ?: "",
+            senderName = getString("senderName") ?: "Member",
+            senderRole = getString("senderRole") ?: "PARENT",
+            messageText = getString("messageText") ?: "",
+            messageType = type,
+            createdAt = getEpochMillis("createdAt")
+        )
+    }
+
+    fun buildClassroomMessagePayload(
+        m: ClassroomMessage,
+        adminUid: String
+    ): Map<String, Any> {
+        val safeRole = m.senderRole.trim().uppercase(Locale.US).let {
+            if (it in listOf("ADMIN", "TEACHER", "PARENT")) it else "PARENT"
+        }
+        return mapOf(
+            "msgId" to sanitizeId(m.id),
+            "sessionId" to sanitizeId(m.sessionId),
+            "academyId" to ACADEMY_ID,
+            "adminUid" to adminUid,
+            "classId" to sanitizeId(m.classId),
+            "senderUid" to sanitizeId(m.senderUid),
+            "senderName" to m.senderName.trim().take(120).ifBlank { "Member" },
+            "senderRole" to safeRole,
+            "messageText" to m.messageText.trim().take(500).ifBlank { "•" },
+            "messageType" to m.messageType.name,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toClassroomStroke(): ClassroomStroke? {
+        if (!exists()) return null
+        return ClassroomStroke(
+            id = getString("strokeId") ?: id,
+            sessionId = getString("sessionId") ?: "",
+            classId = getString("classId") ?: "",
+            authorUid = getString("authorUid") ?: "",
+            colorHex = getString("colorHex") ?: "#FDE68A",
+            strokeWidth = (getDouble("strokeWidth") ?: 6.0).toFloat(),
+            points = getString("points") ?: "",
+            createdAt = getEpochMillis("createdAt")
+        )
+    }
+
+    fun buildClassroomStrokePayload(
+        st: ClassroomStroke,
+        adminUid: String
+    ): Map<String, Any> {
+        val safeColor = st.colorHex.trim().take(16).let { if (it.length < 4) "#FDE68A" else it }
+        val safePoints = st.points.trim().take(3500).let { if (it.length < 3) "0,0" else it }
+        return mapOf(
+            "strokeId" to sanitizeId(st.id),
+            "sessionId" to sanitizeId(st.sessionId),
+            "academyId" to ACADEMY_ID,
+            "adminUid" to adminUid,
+            "classId" to sanitizeId(st.classId),
+            "authorUid" to sanitizeId(st.authorUid),
+            "colorHex" to safeColor,
+            "strokeWidth" to st.strokeWidth.toDouble().coerceIn(1.0, 24.0),
+            "points" to safePoints,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toClassroomSignal(): ClassroomSignal? {
+        if (!exists()) return null
+        return ClassroomSignal(
+            id = getString("signalId") ?: id,
+            sessionId = getString("sessionId") ?: "",
+            classId = getString("classId") ?: "",
+            fromUid = getString("fromUid") ?: "",
+            toUid = getString("toUid") ?: "",
+            signalType = getString("signalType") ?: "OFFER",
+            sdp = getString("sdp") ?: "",
+            sdpMid = getString("sdpMid") ?: "",
+            sdpMLineIndex = (getLong("sdpMLineIndex") ?: -1L).toInt(),
+            candidate = getString("candidate") ?: "",
+            createdAt = getEpochMillis("createdAt")
+        )
+    }
+
+    fun buildClassroomSignalPayload(
+        sig: ClassroomSignal,
+        adminUid: String
+    ): Map<String, Any> {
+        val safeType = sig.signalType.trim().uppercase(Locale.US).let {
+            if (it in listOf("OFFER", "ANSWER", "ICE")) it else "OFFER"
+        }
+        return mapOf(
+            "signalId" to sanitizeId(sig.id),
+            "sessionId" to sanitizeId(sig.sessionId),
+            "academyId" to ACADEMY_ID,
+            "adminUid" to adminUid,
+            "classId" to sanitizeId(sig.classId),
+            "fromUid" to sanitizeId(sig.fromUid),
+            "toUid" to sanitizeId(sig.toUid),
+            "signalType" to safeType,
+            "sdp" to sig.sdp.take(14000),
+            "sdpMid" to sig.sdpMid.take(64),
+            "sdpMLineIndex" to sig.sdpMLineIndex.coerceIn(-1, 64),
+            "candidate" to sig.candidate.take(2000),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toAcademyHoliday(): AcademyHoliday? {
+        if (!exists()) return null
+        val type = runCatching {
+            HolidayType.valueOf(getString("holidayType") ?: "ACADEMY_BREAK")
+        }.getOrDefault(HolidayType.ACADEMY_BREAK)
+        return AcademyHoliday(
+            id = getString("holidayId") ?: id,
+            date = getString("date") ?: "",
+            title = getString("title") ?: "Academy Holiday",
+            reason = getString("reason") ?: "",
+            holidayType = type,
+            createdByName = getString("createdByName") ?: "Administration",
+            createdAt = getEpochMillis("createdAt"),
+            updatedAt = getEpochMillis("updatedAt")
+        )
+    }
+
+    fun buildHolidayPayload(
+        h: AcademyHoliday,
+        adminUid: String,
+        existingCreatedAt: Timestamp? = null
+    ): Map<String, Any> {
+        val hid = sanitizeId(h.id)
+        val safeTitle = h.title.trim().take(150).let { if (it.length < 2) "Academy Holiday" else it }
+        val safeReason = h.reason.trim().take(400).let { if (it.length < 2) "Scheduled Academy Closure" else it }
+        val safeDate = h.date.trim().take(25).let { if (it.length < 8) "2026-01-01" else it }
+        return mapOf(
+            "holidayId" to hid,
+            "academyId" to ACADEMY_ID,
+            "adminUid" to adminUid,
+            "date" to safeDate,
+            "title" to safeTitle,
+            "reason" to safeReason,
+            "holidayType" to h.holidayType.name,
+            "createdByName" to h.createdByName.trim().take(120),
+            "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
 }

@@ -20,10 +20,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.models.*
 import com.example.ui.AcademyViewModel
+import com.example.ui.components.AnimatedPillTabRow
 import com.example.ui.components.ChallanStatusBadge
 import com.example.ui.components.EmptyPlaceholderCard
 import com.example.ui.components.OnlinePaymentQrDialog
+import com.example.ui.components.PortalTabSpec
+import com.example.ui.components.PremiumGradientHeroCard
 import com.example.ui.components.StatusBadge
+import com.example.ui.theme.GoldChampagne
 import com.example.util.ChallanPdfGenerator
 import java.text.NumberFormat
 import java.util.Locale
@@ -80,6 +84,7 @@ fun FeeChallanManagementScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
             if (selectedTab == 0) {
                 Row(
@@ -110,73 +115,88 @@ fun FeeChallanManagementScreen(
         ) {
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Financial Summary Banner
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+            // Luxury Financial Summary Banner
+            PremiumGradientHeroCard(cornerRadius = 18.dp) {
+                Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text("Total Billed", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                "Total Billed",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.78f)
+                            )
                             Text(
                                 "Rs. ${formatter.format(totalBilled)}",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White
                             )
                         }
                         Column {
-                            Text("Collected", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                "Collected",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.78f)
+                            )
                             Text(
                                 "Rs. ${formatter.format(totalCollected)}",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF15803D)
+                                    color = GoldChampagne
                                 )
                             )
                         }
                         Column {
-                            Text("Outstanding", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                "Outstanding",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.78f)
+                            )
                             Text(
                                 "Rs. ${formatter.format(totalOutstanding)}",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFDC2626)
+                                    color = Color(0xFFFCA5A5)
                                 )
                             )
                         }
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.16f))
                     Spacer(modifier = Modifier.height(6.dp))
-                    HorizontalDivider()
-                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Online QR Accounts • JazzCash: ${settings.jazzCashNumber} | EasyPaisa: ${settings.easyPaisaNumber}",
+                        text = "Online QR • JazzCash: ${settings.jazzCashNumber} | EasyPaisa: ${settings.easyPaisaNumber}",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.primary
+                            color = Color.White.copy(alpha = 0.92f)
                         )
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    text = { Text("Fee Challans (${challans.size})", fontSize = 12.sp) }
-                )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    text = { Text("Payment Receipts (${payments.size})", fontSize = 12.sp) }
-                )
-            }
+            AnimatedPillTabRow(
+                tabs = listOf(
+                    PortalTabSpec(
+                        label = "Fee Challans",
+                        icon = Icons.Default.ReceiptLong,
+                        testTag = "admin_tab_fee_challans",
+                        badgeCount = challans.size
+                    ),
+                    PortalTabSpec(
+                        label = "Payment Receipts",
+                        icon = Icons.Default.Payments,
+                        testTag = "admin_tab_fee_receipts",
+                        badgeCount = payments.size
+                    )
+                ),
+                selectedIndex = selectedTab,
+                onSelectTab = { selectedTab = it }
+            )
 
             Spacer(modifier = Modifier.height(8.dp))
 

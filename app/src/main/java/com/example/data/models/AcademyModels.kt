@@ -417,3 +417,170 @@ data class AcademySettings(
     val paymentInstructions: String = "Scan Official EasyPaisa/Raast QR Code (03493895409 - MUHAMMAD RIZWAN) via EasyPaisa, JazzCash, or any Banking App, or transfer manually to JazzCash 03707304820 / EasyPaisa 03493895409.",
     val authorizedSignatory: String = "Principal / Nazim-e-Aala"
 )
+
+enum class NotificationCategory(val displayLabel: String) {
+    ATTENDANCE("Attendance"),
+    QURAN_LOG("Quran Sabaq"),
+    NAMAZ_LOG("Namaz & Dua"),
+    QAIDA_LOG("Madni Qaida"),
+    EXAM("Exams"),
+    EXAM_MARKS("Exam Marks"),
+    LEAVE_REQUEST("Leave Request"),
+    FEE_CHALLAN("Fee Challan"),
+    FEE_PAYMENT("Fee Payment"),
+    CERTIFICATE("Certificate"),
+    ANNOUNCEMENT("Notice"),
+    ONLINE_CLASS("Online Class"),
+    GENERAL("Academy Update")
+}
+
+@Entity(tableName = "notifications")
+data class AcademyNotification(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val message: String,
+    val category: NotificationCategory = NotificationCategory.GENERAL,
+    val targetRoles: String = "ADMIN,TEACHER,PARENT",
+    val targetStudentId: String = "",
+    val targetClassId: String = "",
+    val targetTeacherId: String = "",
+    val actorRole: String = "ADMIN",
+    val actorName: String = "",
+    val actorUid: String = "",
+    val isRead: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+enum class OnlineClassPlatform(val displayLabel: String) {
+    IN_APP_LIVE("HQA Live Room"),
+    GOOGLE_MEET("Google Meet"),
+    ZOOM("Zoom"),
+    WHATSAPP("WhatsApp Call"),
+    MICROSOFT_TEAMS("MS Teams"),
+    OTHER("Online Link")
+}
+
+enum class OnlineClassStatus(val displayLabel: String) {
+    SCHEDULED("Scheduled"),
+    LIVE_NOW("Live Now"),
+    COMPLETED("Completed"),
+    CANCELLED("Cancelled")
+}
+
+@Entity(tableName = "online_classes")
+data class OnlineClassSession(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val classId: String,
+    val className: String,
+    val teacherId: String = "",
+    val teacherName: String = "",
+    val platform: OnlineClassPlatform = OnlineClassPlatform.IN_APP_LIVE,
+    val meetingLink: String,
+    val meetingCode: String = "",
+    val scheduledDate: String, // YYYY-MM-DD
+    val startTime: String, // e.g., 04:00 PM
+    val endTime: String = "",
+    val topicDescription: String = "",
+    val status: OnlineClassStatus = OnlineClassStatus.SCHEDULED,
+    val createdByRole: String = "ADMIN",
+    val createdByName: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+enum class ClassroomRecitationMode(val displayLabel: String) {
+    SABAQ("Sabaq (New Lesson)"),
+    SABQI("Sabqi (Revision)"),
+    MANZIL("Manzil (Daur)"),
+    QAIDA("Madni Qaida"),
+    NAMAZ_DUA("Namaz & Duas"),
+    TAJWEED_DRILL("Tajweed Drill"),
+    GENERAL("General Halaqah")
+}
+
+enum class ClassroomMessageType {
+    CHAT, REACTION, QUESTION, SABAQ_CUE
+}
+
+data class ClassroomRoomState(
+    val sessionId: String = "",
+    val classId: String = "",
+    val sabaqTitle: String = "",
+    val sabaqFocusText: String = "",
+    val recitationMode: ClassroomRecitationMode = ClassroomRecitationMode.SABAQ,
+    val activeSpeakerUid: String = "",
+    val activeSpeakerName: String = "",
+    val teacherMuteEpoch: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+data class ClassroomParticipant(
+    val uid: String = "",
+    val sessionId: String = "",
+    val classId: String = "",
+    val displayName: String = "",
+    val role: String = "PARENT",
+    val linkedStudentIds: List<String> = emptyList(),
+    val isMicOn: Boolean = false,
+    val isCamOn: Boolean = false,
+    val isHandRaised: Boolean = false,
+    val isPresentInRoom: Boolean = true,
+    val updatedAt: Long = 0L
+)
+
+data class ClassroomMessage(
+    val id: String = "",
+    val sessionId: String = "",
+    val classId: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val senderRole: String = "PARENT",
+    val messageText: String = "",
+    val messageType: ClassroomMessageType = ClassroomMessageType.CHAT,
+    val createdAt: Long = 0L
+)
+
+data class ClassroomStroke(
+    val id: String = "",
+    val sessionId: String = "",
+    val classId: String = "",
+    val authorUid: String = "",
+    val colorHex: String = "#FDE68A",
+    val strokeWidth: Float = 6f,
+    val points: String = "",
+    val createdAt: Long = 0L
+)
+
+data class ClassroomSignal(
+    val id: String = "",
+    val sessionId: String = "",
+    val classId: String = "",
+    val fromUid: String = "",
+    val toUid: String = "",
+    val signalType: String = "OFFER",
+    val sdp: String = "",
+    val sdpMid: String = "",
+    val sdpMLineIndex: Int = -1,
+    val candidate: String = "",
+    val createdAt: Long = 0L
+)
+
+enum class HolidayType(val displayLabel: String) {
+    ACADEMY_BREAK("Academy Holiday / Chutti"),
+    ISLAMIC_FESTIVAL("Islamic / Eid Holiday"),
+    NATIONAL("Public / National Holiday"),
+    SPECIAL("Special Closure")
+}
+
+@Entity(tableName = "holidays")
+data class AcademyHoliday(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val date: String, // YYYY-MM-DD
+    val title: String,
+    val reason: String,
+    val holidayType: HolidayType = HolidayType.ACADEMY_BREAK,
+    val createdByName: String = "Administration",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)

@@ -16,6 +16,7 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.data.models.AcademyExam
 import com.example.data.models.AcademySettings
@@ -186,10 +187,13 @@ object ExamReportPdfGenerator {
         }
     }
 
+    private const val RESULT_FIRST_PAGE_ROWS = 13
+    private const val RESULT_NEXT_PAGE_ROWS = 24
+
     private fun computeStudentResultCardPageCount(rowCount: Int): Int {
-        if (rowCount <= 16) return 1
-        val remaining = rowCount - 16
-        return 1 + ((remaining + 25) / 26)
+        if (rowCount <= RESULT_FIRST_PAGE_ROWS) return 1
+        val remaining = rowCount - RESULT_FIRST_PAGE_ROWS
+        return 1 + ((remaining + RESULT_NEXT_PAGE_ROWS - 1) / RESULT_NEXT_PAGE_ROWS)
     }
 
     private fun buildStudentResultCardPdfDocument(
@@ -224,12 +228,12 @@ object ExamReportPdfGenerator {
         if (sortedMarks.isEmpty()) {
             chunks.add(emptyList())
         } else {
-            val firstPage = sortedMarks.take(16)
+            val firstPage = sortedMarks.take(RESULT_FIRST_PAGE_ROWS)
             chunks.add(firstPage)
-            var idx = 16
+            var idx = RESULT_FIRST_PAGE_ROWS
             while (idx < sortedMarks.size) {
-                chunks.add(sortedMarks.subList(idx, (idx + 26).coerceAtMost(sortedMarks.size)))
-                idx += 26
+                chunks.add(sortedMarks.subList(idx, (idx + RESULT_NEXT_PAGE_ROWS).coerceAtMost(sortedMarks.size)))
+                idx += RESULT_NEXT_PAGE_ROWS
             }
         }
 
@@ -247,7 +251,7 @@ object ExamReportPdfGenerator {
                 pageIndex = pageIndex,
                 totalPages = totalPages,
                 filterTitle = filterTitle,
-                issueDate = issueDate,
+                issueDate = sortedMarks.lastOrNull()?.examDate?.ifBlank { issueDate } ?: issueDate,
                 sortedMarksSize = sortedMarks.size,
                 passedCount = passedCount,
                 failedCount = failedCount,
@@ -289,11 +293,11 @@ object ExamReportPdfGenerator {
         if (sortedMarks.isEmpty()) {
             chunks.add(emptyList())
         } else {
-            chunks.add(sortedMarks.take(16))
-            var idx = 16
+            chunks.add(sortedMarks.take(RESULT_FIRST_PAGE_ROWS))
+            var idx = RESULT_FIRST_PAGE_ROWS
             while (idx < sortedMarks.size) {
-                chunks.add(sortedMarks.subList(idx, (idx + 26).coerceAtMost(sortedMarks.size)))
-                idx += 26
+                chunks.add(sortedMarks.subList(idx, (idx + RESULT_NEXT_PAGE_ROWS).coerceAtMost(sortedMarks.size)))
+                idx += RESULT_NEXT_PAGE_ROWS
             }
         }
         val issueDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -312,7 +316,7 @@ object ExamReportPdfGenerator {
                 pageIndex = pageIndex,
                 totalPages = chunks.size,
                 filterTitle = filterTitle,
-                issueDate = issueDate,
+                issueDate = sortedMarks.lastOrNull()?.examDate?.ifBlank { issueDate } ?: issueDate,
                 sortedMarksSize = sortedMarks.size,
                 passedCount = passedCount,
                 failedCount = failedCount,
@@ -347,48 +351,63 @@ object ExamReportPdfGenerator {
         overallGrade: String,
         settings: AcademySettings
     ) {
-        drawPageFrame(canvas)
-        var y = drawAcademyHeader(
+        val jameelTypeface = loadJameelTypeface(context)
+        drawTraditionalResultCardFrame(canvas)
+        var y = drawResultCardTraditionalHeader(
             canvas = canvas,
-            title = "OFFICIAL ACADEMIC RESULT CARD",
-            subtitle = "Monthly Tests • Mid-Term • Final-Term Assessment Transcript",
+            context = context,
+            student = student,
+            filterTitle = filterTitle,
             settings = settings,
             pageNumber = pageIndex + 1,
             totalPages = totalPages
         )
         if (pageIndex == 0) {
-            y = drawStudentProfileBox(canvas, student, filterTitle, issueDate, y + 8f)
-            y = drawStudentSummaryStrip(
+            y = drawResultCardLinedDetails(
                 canvas = canvas,
-                totalExams = sortedMarksSize,
-                passedCount = passedCount,
-                failedCount = failedCount,
-                absentCount = absentCount,
-                totalObtained = totalObtained,
-                totalPossible = totalPossible,
-                overallPct = overallPct,
-                overallGrade = overallGrade,
-                topY = y + 8f
+                student = student,
+                filterTitle = filterTitle,
+                examDate = issueDate,
+                topY = y + 10f,
+                jameelTypeface = jameelTypeface
             )
         } else {
-            val contPaint = TextPaintHelper.bold(11f, emeraldDeep)
+            val contPaint = TextPaintHelper.bold(10.5f, emeraldDeep)
             canvas.drawText(
-                "Student: ${student.fullName} (${student.admissionNumber}) • Continued Exam Marks",
-                36f,
+                "${student.fullName} (${student.admissionNumber}) • Continued Assessment Sheet (Page ${pageIndex + 1}/$totalPages)",
+                40f,
                 y + 18f,
                 contPaint
             )
             y += 28f
         }
-        drawStudentMarksTable(canvas, pageRows, topY = y + 10f)
-        if (pageIndex == totalPages - 1) {
-            drawStampAndSignaturesFooter(
+
+        val isLastPage = pageIndex == totalPages - 1
+        y = drawResultCardTraditionalTable(
+            canvas = canvas,
+            rows = pageRows,
+            topY = y + 10f,
+            includeGrandTotalRow = isLastPage,
+            totalPossible = totalPossible,
+            totalObtained = totalObtained,
+            jameelTypeface = jameelTypeface
+        )
+
+        if (isLastPage) {
+            drawResultCardSummaryBoxes(
+                canvas = canvas,
+                overallPct = overallPct,
+                overallGrade = overallGrade,
+                passedCount = passedCount,
+                totalExams = sortedMarksSize,
+                absentCount = absentCount,
+                topY = maxOf(y + 14f, 646f).coerceAtMost(668f),
+                jameelTypeface = jameelTypeface
+            )
+            drawResultCardTraditionalFooter(
                 canvas = canvas,
                 context = context,
-                leftLabel = "Class Ustadh / Examiner",
-                leftSub = student.teacherName.ifBlank { "Academy Faculty" },
-                rightLabel = settings.authorizedSignatory,
-                rightSub = settings.academyName,
+                teacherName = student.teacherName.ifBlank { "Academy Faculty" },
                 settings = settings
             )
         } else {
@@ -747,7 +766,8 @@ object ExamReportPdfGenerator {
             subtitle = "${exam.examType.displayLabel} • ${exam.className} • Term ${exam.academicTerm}",
             settings = settings,
             pageNumber = pageIndex + 1,
-            totalPages = totalPages
+            totalPages = totalPages,
+            jameelTypeface = loadJameelTypeface(context)
         )
         if (pageIndex == 0) {
             y = drawExamInfoAndStatsBox(
@@ -877,7 +897,8 @@ object ExamReportPdfGenerator {
         subtitle: String,
         settings: AcademySettings,
         pageNumber: Int,
-        totalPages: Int
+        totalPages: Int,
+        jameelTypeface: Typeface? = null
     ): Float {
         val headerRect = RectF(32f, 32f, PAGE_WIDTH - 32f, 114f)
         val headerFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -887,8 +908,8 @@ object ExamReportPdfGenerator {
         canvas.drawRoundRect(headerRect, 8f, 8f, headerFill)
 
         val centerX = PAGE_WIDTH / 2f
-        val arabicPaint = TextPaintHelper.regular(11f, Color.parseColor("#FDE68A"), Paint.Align.CENTER)
-        canvas.drawText("حفظ قرآن اکیڈمی  •  بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ", centerX, 49f, arabicPaint)
+        val arabicPaint = TextPaintHelper.urdu(13.5f, Color.parseColor("#FDE68A"), Paint.Align.CENTER, jameelTypeface)
+        canvas.drawText("حفظ قرآن اکیڈمی  •  بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ", centerX, 50f, arabicPaint)
 
         val academyPaint = TextPaintHelper.bold(17f, Color.WHITE, Paint.Align.CENTER)
         canvas.drawText(settings.academyName.uppercase(Locale.US), centerX, 68f, academyPaint)
@@ -1212,6 +1233,437 @@ object ExamReportPdfGenerator {
         )
     }
 
+    // =========================================================================
+    // TRADITIONAL URDU + ENGLISH ACADEMY RESULT CARD DRAWING PRIMITIVES
+    // =========================================================================
+
+    private fun drawTraditionalResultCardFrame(canvas: Canvas) {
+        // Warm parchment paper canvas
+        canvas.drawColor(Color.parseColor("#FCF8EC"))
+
+        // Soft floral/sky outer ribbon frame matching traditional Madrasah result card
+        val ribbonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E3EFF0")
+            style = Paint.Style.STROKE
+            strokeWidth = 18f
+        }
+        canvas.drawRect(15f, 15f, PAGE_WIDTH - 15f, PAGE_HEIGHT - 15f, ribbonPaint)
+
+        val outerEmerald = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = emeraldDeep
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f
+        }
+        val innerGold = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = goldRoyal
+            style = Paint.Style.STROKE
+            strokeWidth = 1.1f
+        }
+        canvas.drawRect(7f, 7f, PAGE_WIDTH - 7f, PAGE_HEIGHT - 7f, outerEmerald)
+        canvas.drawRect(25f, 25f, PAGE_WIDTH - 25f, PAGE_HEIGHT - 25f, outerEmerald)
+        canvas.drawRect(28.5f, 28.5f, PAGE_WIDTH - 28.5f, PAGE_HEIGHT - 28.5f, innerGold)
+
+        // Repeating delicate floral rosettes along all four margins
+        val petalBlue = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#2B7A9E")
+            style = Paint.Style.FILL
+        }
+        val petalRose = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#C2415C")
+            style = Paint.Style.FILL
+        }
+        val centerGold = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = goldRoyal
+            style = Paint.Style.FILL
+        }
+        val leafGreen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = emeraldMid
+            style = Paint.Style.FILL
+        }
+
+        fun drawRosette(cx: Float, cy: Float, alt: Boolean) {
+            val pPaint = if (alt) petalBlue else petalRose
+            for (i in 0 until 6) {
+                val angle = i * 60.0 * Math.PI / 180.0
+                val px = cx + (Math.cos(angle) * 4.2f).toFloat()
+                val py = cy + (Math.sin(angle) * 4.2f).toFloat()
+                canvas.drawCircle(px, py, 2.2f, pPaint)
+            }
+            canvas.drawCircle(cx, cy, 1.8f, centerGold)
+            canvas.drawCircle(cx + 8f, cy, 1.1f, leafGreen)
+        }
+
+        var x = 22f
+        var toggle = false
+        while (x <= PAGE_WIDTH - 20f) {
+            drawRosette(x, 15.5f, toggle)
+            drawRosette(x, PAGE_HEIGHT - 15.5f, !toggle)
+            toggle = !toggle
+            x += 26f
+        }
+        var y = 40f
+        while (y <= PAGE_HEIGHT - 40f) {
+            drawRosette(15.5f, y, toggle)
+            drawRosette(PAGE_WIDTH - 15.5f, y, !toggle)
+            toggle = !toggle
+            y += 26f
+        }
+    }
+
+    private fun drawResultCardTraditionalHeader(
+        canvas: Canvas,
+        context: Context,
+        student: Student,
+        filterTitle: String,
+        settings: AcademySettings,
+        pageNumber: Int,
+        totalPages: Int
+    ): Float {
+        val centerX = PAGE_WIDTH / 2f
+        val crimson = Color.parseColor("#9B2226")
+
+        // Left: Academy Official Crest / Stamp
+        val stampBitmap = runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.academy_official_stamp)
+        }.getOrNull()
+        if (stampBitmap != null) {
+            val leftRect = RectF(44f, 40f, 114f, 110f)
+            canvas.drawBitmap(stampBitmap, null, leftRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        } else {
+            val sealRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = emeraldDeep; style = Paint.Style.STROKE; strokeWidth = 2f
+            }
+            canvas.drawCircle(79f, 75f, 30f, sealRing)
+            canvas.drawText("HQA", 79f, 79f, TextPaintHelper.bold(11f, emeraldDeep, Paint.Align.CENTER))
+        }
+
+        // Right: Stylized Monogram Badge (Academy Crest)
+        val badgeRect = RectF(PAGE_WIDTH - 118f, 42f, PAGE_WIDTH - 42f, 108f)
+        val badgeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#6B214C"); style = Paint.Style.STROKE; strokeWidth = 1.6f
+        }
+        val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FDF2F8"); style = Paint.Style.FILL
+        }
+        canvas.drawRoundRect(badgeRect, 12f, 12f, badgeFill)
+        canvas.drawRoundRect(badgeRect, 12f, 12f, badgeStroke)
+        val jameelTypeface = loadJameelTypeface(context)
+        val urduMonogramPaint = TextPaintHelper.urdu(14f, Color.parseColor("#6B214C"), Paint.Align.CENTER, jameelTypeface)
+        canvas.drawText("حفظ قرآن", PAGE_WIDTH - 80f, 65f, urduMonogramPaint)
+        canvas.drawText("اکیڈمی", PAGE_WIDTH - 80f, 83f, urduMonogramPaint)
+        canvas.drawText("HQA GUJRAT", PAGE_WIDTH - 80f, 99f, TextPaintHelper.bold(7.5f, emeraldDeep, Paint.Align.CENTER))
+
+        // Center Calligraphy & Title
+        canvas.drawText(
+            "بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ",
+            centerX,
+            54f,
+            TextPaintHelper.urdu(15f, inkDark, Paint.Align.CENTER, jameelTypeface)
+        )
+        canvas.drawText(
+            "نتیجہ امتحان  •  RESULT CARD",
+            centerX,
+            81f,
+            TextPaintHelper.urdu(21f, crimson, Paint.Align.CENTER, jameelTypeface)
+        )
+
+        // Department Green Pill Badge ("برائے شعبہ ...")
+        val deptLabel = when {
+            student.className.contains("Qaida", ignoreCase = true) ||
+                student.quranLevel.contains("Qaida", ignoreCase = true) -> "برائے شعبہ قاعدہ  •  Madni Qaida Dept."
+            student.className.contains("Hifz", ignoreCase = true) ||
+                student.quranLevel.contains("Hifz", ignoreCase = true) -> "برائے شعبہ حفظ  •  Hifz-ul-Quran Dept."
+            else -> "برائے شعبہ ناظرہ  •  Nazra & Tajweed Dept."
+        }
+        val pillRect = RectF(centerX - 130f, 89f, centerX + 130f, 111f)
+        val pillFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = emeraldDeep; style = Paint.Style.FILL }
+        val pillBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = goldRoyal; style = Paint.Style.STROKE; strokeWidth = 1f }
+        canvas.drawRoundRect(pillRect, 5f, 5f, pillFill)
+        canvas.drawRoundRect(pillRect, 5f, 5f, pillBorder)
+        canvas.drawText(deptLabel, centerX, 104f, TextPaintHelper.urdu(11.8f, Color.WHITE, Paint.Align.CENTER, jameelTypeface))
+
+        canvas.drawText(
+            "${settings.academyName.uppercase(Locale.US)}  •  $filterTitle  •  Page $pageNumber/$totalPages",
+            centerX,
+            126f,
+            TextPaintHelper.bold(8.5f, emeraldMid, Paint.Align.CENTER)
+        )
+
+        return 132f
+    }
+
+    private fun drawResultCardLinedDetails(
+        canvas: Canvas,
+        student: Student,
+        filterTitle: String,
+        examDate: String,
+        topY: Float,
+        jameelTypeface: Typeface? = null
+    ): Float {
+        val leftX = 40f
+        val rightEdge = PAGE_WIDTH - 40f
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64748B")
+            strokeWidth = 0.85f
+        }
+        val lblPaint = TextPaintHelper.urdu(10.8f, inkDark, Paint.Align.LEFT, jameelTypeface)
+        val valPaint = TextPaintHelper.bold(10f, emeraldDeep)
+
+        fun drawLabeledLine(label: String, value: String, startX: Float, endX: Float, baselineY: Float) {
+            canvas.drawText(label, startX, baselineY, lblPaint)
+            val labelWidth = lblPaint.measureText(label) + 6f
+            canvas.drawText(value, startX + labelWidth, baselineY - 1f, valPaint)
+            canvas.drawLine(startX + labelWidth - 2f, baselineY + 3f, endX, baselineY + 3f, linePaint)
+        }
+
+        var y = topY + 14f
+        drawLabeledLine("Name (نام): ", student.fullName.take(26), leftX, 315f, y)
+        drawLabeledLine("S/o (ولدیت): ", student.guardianName.take(24), 328f, rightEdge, y)
+
+        y += 23f
+        drawLabeledLine("Class / Reg (درجہ نمبر): ", "${student.className.take(18)} (${student.admissionNumber})", leftX, 345f, y)
+        drawLabeledLine("Exam (امتحان): ", filterTitle.take(18), 358f, rightEdge, y)
+
+        y += 23f
+        drawLabeledLine("Exam Date (تاریخ امتحان): ", examDate, leftX, 275f, y)
+        drawLabeledLine("Ustadh (نام معلم): ", student.teacherName.ifBlank { "Academy Faculty" }.take(24), 288f, rightEdge, y)
+
+        y += 23f
+        drawLabeledLine("Curriculum / Level (مقدار خواندگی): ", student.quranLevel.ifBlank { student.className }.take(48), leftX, rightEdge, y)
+
+        return y + 6f
+    }
+
+    private fun drawResultCardTraditionalTable(
+        canvas: Canvas,
+        rows: List<ExamMarkRecord>,
+        topY: Float,
+        includeGrandTotalRow: Boolean,
+        totalPossible: Double,
+        totalObtained: Double,
+        jameelTypeface: Typeface? = null
+    ): Float {
+        val left = 40f
+        val right = PAGE_WIDTH - 40f
+        val col1End = 305f   // مضامین / Subject & Exam
+        val col2End = 385f   // کل نمبرات / Total Marks
+        val col3End = 468f   // حاصل کردہ نمبر / Obtained
+        // col3End..right     // کیفیت / Grade & Status
+
+        val headerHeight = 28f
+        val rowHeight = 25f
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#334155")
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+        }
+        val headerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E6EFEA")
+            style = Paint.Style.FILL
+        }
+        val totalBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = goldLight
+            style = Paint.Style.FILL
+        }
+        val whiteFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFFEFA")
+            style = Paint.Style.FILL
+        }
+
+        // Table Header
+        canvas.drawRect(left, topY, right, topY + headerHeight, headerBg)
+        val hPaint = TextPaintHelper.urdu(10.2f, inkDark, Paint.Align.CENTER, jameelTypeface)
+        canvas.drawText("مضامین  •  SUBJECT & EXAM", (left + col1End) / 2f, topY + 18f, hPaint)
+        canvas.drawText("کل نمبرات / TOTAL", (col1End + col2End) / 2f, topY + 18f, hPaint)
+        canvas.drawText("حاصل کردہ / OBT.", (col2End + col3End) / 2f, topY + 18f, hPaint)
+        canvas.drawText("درجہ / GRADE", (col3End + right) / 2f, topY + 18f, hPaint)
+
+        var y = topY + headerHeight
+        val displayRows = if (rows.isEmpty()) {
+            // Render 3 neat blank template rows if no marks uploaded yet
+            emptyList()
+        } else {
+            rows
+        }
+
+        val cellBold = TextPaintHelper.bold(8.8f, inkDark)
+        val cellSub = TextPaintHelper.regular(7.3f, inkMuted)
+        val numBold = TextPaintHelper.bold(9.5f, inkDark, Paint.Align.CENTER)
+        val crimson = Color.parseColor("#9B2226")
+
+        if (displayRows.isEmpty()) {
+            canvas.drawRect(left, y, right, y + 48f, whiteFill)
+            canvas.drawText(
+                "No exam marks uploaded yet.",
+                (left + right) / 2f,
+                y + 28f,
+                TextPaintHelper.regular(10f, inkMuted, Paint.Align.CENTER)
+            )
+            y += 48f
+        } else {
+            displayRows.forEach { mark ->
+                canvas.drawRect(left, y, right, y + rowHeight, whiteFill)
+                val titleText = if (mark.subjectName.isNotBlank()) {
+                    "${mark.subjectName.take(26)} — ${mark.examTitle.take(20)}"
+                } else {
+                    mark.examTitle.take(40)
+                }
+                canvas.drawText(titleText, left + 8f, y + 11.5f, cellBold)
+                canvas.drawText("${mark.examType.shortLabel} • ${mark.examDate}", left + 8f, y + 21f, cellSub)
+
+                canvas.drawText(formatScore(mark.totalMarks), (col1End + col2End) / 2f, y + 16f, numBold)
+
+                val obtStr = if (mark.isAbsent) "AB" else formatScore(mark.obtainedMarks)
+                val obtColor = when {
+                    mark.isAbsent -> absentAmber
+                    mark.obtainedMarks >= mark.passingMarks -> emeraldDeep
+                    else -> failRed
+                }
+                canvas.drawText(obtStr, (col2End + col3End) / 2f, y + 16f, TextPaintHelper.bold(9.5f, obtColor, Paint.Align.CENTER))
+
+                val gradeText = if (mark.isAbsent) "Absent" else mark.grade.substringBefore(" (").take(14)
+                canvas.drawText(gradeText, (col3End + right) / 2f, y + 16f, TextPaintHelper.bold(8.5f, obtColor, Paint.Align.CENTER))
+
+                canvas.drawLine(left, y + rowHeight, right, y + rowHeight, borderPaint)
+                y += rowHeight
+            }
+        }
+
+        if (includeGrandTotalRow) {
+            canvas.drawRect(left, y, right, y + 26f, totalBg)
+            canvas.drawText(
+                "کل میزان   •   GRAND TOTAL",
+                (left + col1End) / 2f,
+                y + 17f,
+                TextPaintHelper.urdu(11.2f, crimson, Paint.Align.CENTER, jameelTypeface)
+            )
+            canvas.drawText(
+                formatScore(totalPossible),
+                (col1End + col2End) / 2f,
+                y + 17f,
+                TextPaintHelper.bold(10.5f, crimson, Paint.Align.CENTER)
+            )
+            canvas.drawText(
+                formatScore(totalObtained),
+                (col2End + col3End) / 2f,
+                y + 17f,
+                TextPaintHelper.bold(10.5f, emeraldDeep, Paint.Align.CENTER)
+            )
+            val passWord = if (totalPossible > 0 && (totalObtained / totalPossible) * 100.0 >= 40.0) "PASS" else if (rows.isEmpty()) "-" else "FAIL"
+            canvas.drawText(
+                passWord,
+                (col3End + right) / 2f,
+                y + 17f,
+                TextPaintHelper.bold(9.5f, if (passWord == "PASS") passGreen else crimson, Paint.Align.CENTER)
+            )
+            y += 26f
+        }
+
+        // Draw outer table box and vertical column dividers cleanly
+        canvas.drawRect(left, topY, right, y, borderPaint)
+        canvas.drawLine(left, topY + headerHeight, right, topY + headerHeight, borderPaint)
+        canvas.drawLine(col1End, topY, col1End, y, borderPaint)
+        canvas.drawLine(col2End, topY, col2End, y, borderPaint)
+        canvas.drawLine(col3End, topY, col3End, y, borderPaint)
+
+        return y
+    }
+
+    private fun drawResultCardSummaryBoxes(
+        canvas: Canvas,
+        overallPct: Double,
+        overallGrade: String,
+        passedCount: Int,
+        totalExams: Int,
+        absentCount: Int,
+        topY: Float,
+        jameelTypeface: Typeface? = null
+    ) {
+        val boxStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkDark
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f
+        }
+        val boxFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        val lblPaint = TextPaintHelper.urdu(11.2f, inkDark, Paint.Align.LEFT, jameelTypeface)
+        val valPaint = TextPaintHelper.bold(12f, emeraldDeep, Paint.Align.CENTER)
+
+        // Left: Percentage Box ("فیصد")
+        canvas.drawText("فیصد  /  Percentage:", 40f, topY + 20f, lblPaint)
+        val pctRect = RectF(158f, topY + 2f, 268f, topY + 30f)
+        canvas.drawRect(pctRect, boxFill)
+        canvas.drawRect(pctRect, boxStroke)
+        canvas.drawText(String.format(Locale.US, "%.1f%%", overallPct), pctRect.centerX(), topY + 21f, valPaint)
+
+        // Right: Division / Grade Box ("درجہ کامیابی")
+        canvas.drawText("درجہ کامیابی  /  Grade:", 290f, topY + 20f, lblPaint)
+        val gradeRect = RectF(412f, topY + 2f, PAGE_WIDTH - 40f, topY + 30f)
+        canvas.drawRect(gradeRect, boxFill)
+        canvas.drawRect(gradeRect, boxStroke)
+        canvas.drawText(overallGrade.take(18), gradeRect.centerX(), topY + 21f, valPaint)
+
+        // Small status summary under the two boxes
+        val summarySub = "Total Assessments: $totalExams  •  Passed: $passedCount  •  Absent: $absentCount"
+        canvas.drawText(summarySub, PAGE_WIDTH / 2f, topY + 46f, TextPaintHelper.regular(8.5f, inkMuted, Paint.Align.CENTER))
+    }
+
+    private fun drawResultCardTraditionalFooter(
+        canvas: Canvas,
+        context: Context,
+        teacherName: String,
+        settings: AcademySettings
+    ) {
+        val jameelTypeface = loadJameelTypeface(context)
+        val sigY = 768f
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkDark
+            strokeWidth = 1.1f
+        }
+        val titlePaint = TextPaintHelper.urdu(10.8f, emeraldDeep, Paint.Align.CENTER, jameelTypeface)
+        val namePaint = TextPaintHelper.italic(9f, emeraldMid, Paint.Align.CENTER)
+
+        // Left: Teacher / Examiner Signature
+        val leftX = 126f
+        canvas.drawText(teacherName.take(24), leftX, sigY - 6f, namePaint)
+        canvas.drawLine(leftX - 70f, sigY, leftX + 70f, sigY, linePaint)
+        canvas.drawText("دستخط معلم / Class Ustadh", leftX, sigY + 14f, titlePaint)
+
+        // Center: Official Stamp ("مہر مدرسہ")
+        val centerX = PAGE_WIDTH / 2f
+        val stampY = 746f
+        val stampHalf = 34f
+        val stampBitmap = runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.academy_official_stamp)
+        }.getOrNull()
+        if (stampBitmap != null) {
+            val destRect = RectF(centerX - stampHalf, stampY - stampHalf, centerX + stampHalf, stampY + stampHalf)
+            canvas.drawBitmap(stampBitmap, null, destRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        }
+        canvas.drawText(
+            "مہر مدرسہ • Official Seal",
+            centerX,
+            sigY + 18f,
+            TextPaintHelper.urdu(9.2f, inkMuted, Paint.Align.CENTER, jameelTypeface)
+        )
+
+        // Right: Principal / Nazim-e-Taleemat Signature ("دستخط ناظم تعلیمات")
+        val rightX = PAGE_WIDTH - 126f
+        canvas.drawText(settings.onlineAccountTitle, rightX, sigY - 6f, namePaint)
+        canvas.drawLine(rightX - 70f, sigY, rightX + 70f, sigY, linePaint)
+        canvas.drawText("دستخط ناظم تعلیمات / Principal", rightX, sigY + 14f, titlePaint)
+
+        // Footer Address strictly inside inner gold frame
+        canvas.drawText(
+            "${settings.address}  •  Tel: ${settings.phone}  •  ${settings.academyName}",
+            centerX,
+            806f,
+            TextPaintHelper.regular(8f, inkMuted, Paint.Align.CENTER)
+        )
+    }
+
     private fun drawContinuationFooter(
         canvas: Canvas,
         settings: AcademySettings,
@@ -1230,6 +1682,9 @@ object ExamReportPdfGenerator {
     private fun formatScore(value: Double): String {
         return if (value % 1.0 == 0.0) value.toInt().toString() else String.format(Locale.US, "%.1f", value)
     }
+
+    private fun loadJameelTypeface(context: Context): Typeface? =
+        runCatching { ResourcesCompat.getFont(context, R.font.jameel_noori_nastaleeq) }.getOrNull()
 
     private object TextPaintHelper {
         fun bold(size: Float, color: Int, align: Paint.Align = Paint.Align.LEFT): Paint =
@@ -1254,6 +1709,19 @@ object ExamReportPdfGenerator {
                 this.textSize = size
                 this.textAlign = align
                 this.typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+            }
+
+        fun urdu(
+            size: Float,
+            color: Int,
+            align: Paint.Align = Paint.Align.LEFT,
+            jameelTypeface: Typeface? = null
+        ): Paint =
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                this.textSize = size
+                this.textAlign = align
+                this.typeface = jameelTypeface ?: Typeface.create(Typeface.SERIF, Typeface.BOLD)
             }
     }
 

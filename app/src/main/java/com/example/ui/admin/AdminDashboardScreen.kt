@@ -1,11 +1,13 @@
 package com.example.ui.admin
 
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -16,14 +18,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.example.data.models.OnlineClassStatus
 import com.example.data.models.UserRole
 import com.example.ui.AcademyViewModel
+import com.example.ui.components.AcademyAnalyticsOverviewCard
+import com.example.ui.components.AdminGlobalSearchDialog
 import com.example.ui.components.ChangeOrResetAdminCredentialsDialog
 import com.example.ui.components.MetricStatCard
+import com.example.ui.components.PortalMenuGridCard
+import com.example.ui.components.PortalWelcomeBanner
+import com.example.ui.components.StaggeredAnimatedReveal
+import com.example.ui.theme.EmeraldDeep
 import java.text.NumberFormat
 import java.util.*
 
@@ -37,140 +44,238 @@ fun AdminDashboardScreen(
     val metrics by viewModel.dashboardMetrics.collectAsState()
     val payments by viewModel.payments.collectAsState(initial = emptyList())
     val userAccounts by viewModel.allUserAccounts.collectAsState(initial = emptyList())
+    val onlineClasses by viewModel.onlineClasses.collectAsState(initial = emptyList())
+    val announcements by viewModel.announcements.collectAsState(initial = emptyList())
+    val exams by viewModel.exams.collectAsState(initial = emptyList())
+    val allStudents by viewModel.students.collectAsState(initial = emptyList())
+    val allTeachers by viewModel.teachers.collectAsState(initial = emptyList())
+    val allClasses by viewModel.classes.collectAsState(initial = emptyList())
+    val allChallans by viewModel.challans.collectAsState(initial = emptyList())
+    val holidays by viewModel.holidays.collectAsState(initial = emptyList())
     val settings = viewModel.repository.settings
     val formatter = remember { NumberFormat.getNumberInstance(Locale.US) }
     var showChangeAdminDialog by remember { mutableStateOf(false) }
+    var showGlobalSearchDialog by remember { mutableStateOf(false) }
 
     val teacherLoginsCount = remember(userAccounts) { userAccounts.count { it.role == UserRole.TEACHER } }
     val parentLoginsCount = remember(userAccounts) { userAccounts.count { it.role == UserRole.PARENT } }
+    val liveClassesCount = remember(onlineClasses) { onlineClasses.count { it.status == OnlineClassStatus.LIVE_NOW } }
+
+    val animatedStudents by animateIntAsState(
+        targetValue = metrics.activeStudentsCount,
+        animationSpec = spring(),
+        label = "anim_students"
+    )
+    val animatedAttPct by animateIntAsState(
+        targetValue = metrics.todayAttendancePercent.toInt(),
+        animationSpec = spring(),
+        label = "anim_att"
+    )
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(vertical = 16.dp)
+        contentPadding = PaddingValues(vertical = 14.dp)
     ) {
-        // Academy Header Card
+        // Modern Welcome Banner
         item {
-            ElevatedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.primary
+            StaggeredAnimatedReveal(index = 0) {
+                PortalWelcomeBanner(
+                    greetingName = currentUser.name.ifBlank { "Principal / Nazim" },
+                    contextPillLabel = "Admin Login (@${currentUser.username.ifBlank { "admin" }})",
+                    subtitle = "Today Att: $animatedAttPct% (${metrics.todayAttendancePresent}/${metrics.todayAttendanceTotal}) • JazzCash: ${settings.jazzCashNumber}",
+                    gradientColors = listOf(EmeraldDeep, Color(0xFF0F766E), Color(0xFF1D4ED8)),
+                    onContextPillClick = { showChangeAdminDialog = true },
+                    contextPillTag = "dashboard_change_admin_login_btn"
                 )
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column {
-                            Text(
-                                text = "حفظ قرآن اکیڈمی",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Admin Control Portal",
-                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.2f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AdminPanelSettings,
-                                contentDescription = null,
-                                tint = Color.White
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "JazzCash QR: ${settings.jazzCashNumber} • EasyPaisa QR: ${settings.easyPaisaNumber}",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        ),
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    FilledTonalButton(
-                        onClick = { showChangeAdminDialog = true },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("dashboard_change_admin_login_btn")
-                    ) {
-                        Icon(Icons.Default.LockReset, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Change Admin Login (@${currentUser.username.ifBlank { "admin" }})",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
             }
         }
 
-        // Admin-Only Teacher & Parent Login Vault Card
+        // Instant Global Search Bar
         item {
-            Card(
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                tonalElevation = 1.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onNavigateTab(9) }
-                    .testTag("dashboard_credentials_vault_card"),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFD1E7DD))
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { showGlobalSearchDialog = true }
+                    .testTag("admin_dashboard_search_pill")
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Key,
-                            contentDescription = null,
-                            tint = Color(0xFF0F5132),
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Column {
-                            Text(
-                                text = "Teacher & Parent Login Credentials Vault",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color(0xFF0F5132)
-                            )
-                            Text(
-                                text = "$teacherLoginsCount Teacher Logins • $parentLoginsCount Parent Logins (Confidential to Admin)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF0F5132).copy(alpha = 0.85f)
-                            )
-                        }
-                    }
                     Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = "Open Credentials Vault",
-                        tint = Color(0xFF0F5132)
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Instant Academy Search",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Quick search students, Ustads, exams, challans...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
 
-        // Metrics Grid (Row 1)
+        // 2-Column Pastel-Halo Academy Management Suite
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Academy Command Modules",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PortalMenuGridCard(
+                        title = "Quran, Qaida & Duas",
+                        subtitle = "Word-by-Word Audio",
+                        icon = Icons.Default.MenuBook,
+                        accentColor = Color(0xFF0EA5E9),
+                        badgeText = "AUDIO",
+                        onClick = { onNavigateTab(12) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_islamic_library_btn")
+                    )
+                    PortalMenuGridCard(
+                        title = "Online Classes",
+                        subtitle = "Live Studio & Camera",
+                        icon = Icons.Default.VideoCall,
+                        accentColor = Color(0xFF2563EB),
+                        badgeText = if (liveClassesCount > 0) "$liveClassesCount LIVE" else "${onlineClasses.size}",
+                        showLiveDot = liveClassesCount > 0,
+                        onClick = { onNavigateTab(11) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_online_classes_btn")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PortalMenuGridCard(
+                        title = "Exams & Cards",
+                        subtitle = "Tests & PDF Reports",
+                        icon = Icons.Default.Assessment,
+                        accentColor = Color(0xFFEC4899),
+                        badgeText = "${exams.size}",
+                        onClick = { onNavigateTab(10) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_exams_btn")
+                    )
+                    PortalMenuGridCard(
+                        title = "Att & Holidays",
+                        subtitle = "${holidays.size} Holidays • ${metrics.pendingLeavesCount} Leaves",
+                        icon = Icons.Default.CalendarMonth,
+                        accentColor = Color(0xFF16A34A),
+                        badgeText = if (metrics.pendingLeavesCount > 0) "${metrics.pendingLeavesCount}" else null,
+                        showLiveDot = metrics.pendingLeavesCount > 0,
+                        onClick = { onNavigateTab(3) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PortalMenuGridCard(
+                        title = "Quran & Tarbiyah",
+                        subtitle = "Sabaq & Namaz Logs",
+                        icon = Icons.Default.AutoStories,
+                        accentColor = Color(0xFF7C3AED),
+                        onClick = { onNavigateTab(6) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    PortalMenuGridCard(
+                        title = "Notices & Alerts",
+                        subtitle = "Mobile Push Alerts",
+                        icon = Icons.Default.Campaign,
+                        accentColor = Color(0xFFF97316),
+                        badgeText = "${announcements.size}",
+                        onClick = { onNavigateTab(8) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PortalMenuGridCard(
+                        title = "Teachers (Ustadh)",
+                        subtitle = "${metrics.activeTeachersCount} Active Faculty",
+                        icon = Icons.Default.School,
+                        accentColor = Color(0xFF0F766E),
+                        badgeText = "${metrics.activeTeachersCount}",
+                        onClick = { onNavigateTab(2) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    PortalMenuGridCard(
+                        title = "Classes (Halaqahs)",
+                        subtitle = "${metrics.classesCount} Sections",
+                        icon = Icons.Default.MeetingRoom,
+                        accentColor = Color(0xFFF59E0B),
+                        badgeText = "${metrics.classesCount}",
+                        onClick = { onNavigateTab(7) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PortalMenuGridCard(
+                        title = "Fee Sabilillah (FS)",
+                        subtitle = "${metrics.pendingFsCount} Pending",
+                        icon = Icons.Default.VolunteerActivism,
+                        accentColor = Color(0xFF9333EA),
+                        badgeText = if (metrics.pendingFsCount > 0) "${metrics.pendingFsCount}" else null,
+                        onClick = { onNavigateTab(5) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_nav_fs_btn")
+                    )
+                    PortalMenuGridCard(
+                        title = "Credentials Vault",
+                        subtitle = "$teacherLoginsCount Ustadh • $parentLoginsCount Parent",
+                        icon = Icons.Default.Key,
+                        accentColor = Color(0xFF059669),
+                        badgeText = "${teacherLoginsCount + parentLoginsCount}",
+                        onClick = { onNavigateTab(9) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_credentials_vault_card")
+                    )
+                }
+            }
+        }
+
+        // Metrics Grid (Row 1 - Academics & Attendance)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -178,25 +283,40 @@ fun AdminDashboardScreen(
             ) {
                 MetricStatCard(
                     title = "Active Students",
-                    value = "${metrics.activeStudentsCount}",
+                    value = "$animatedStudents",
                     subtitle = "${metrics.classesCount} Classes • ${metrics.completedStudentsCount} Sanad",
                     icon = Icons.Default.People,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.weight(1f),
                     onClick = { onNavigateTab(1) }
                 )
                 MetricStatCard(
                     title = "Attendance & Leaves",
-                    value = String.format(Locale.US, "%.0f%%", metrics.todayAttendancePercent),
+                    value = "$animatedAttPct%",
                     subtitle = "${metrics.todayAttendancePresent} Present • ${metrics.pendingLeavesCount} Leaves",
                     icon = Icons.Default.FactCheck,
-                    containerColor = Color(0xFFD1E7DD),
-                    contentColor = Color(0xFF0F5132),
+                    containerColor = Color(0xFFD1FAE5),
+                    contentColor = Color(0xFF064E3B),
                     modifier = Modifier.weight(1f),
                     onClick = { onNavigateTab(3) }
                 )
             }
+        }
+
+        // Analytics Rings
+        item {
+            val feePct = if (metrics.totalFeesBilled > 0.0) {
+                ((metrics.totalFeesCollected / metrics.totalFeesBilled) * 100.0).toFloat()
+            } else 100f
+            AcademyAnalyticsOverviewCard(
+                attendancePercent = metrics.todayAttendancePercent.toFloat(),
+                attendanceDetail = "${metrics.todayAttendancePresent}/${metrics.todayAttendanceTotal}",
+                feeCollectionPercent = feePct,
+                feeDetail = "Rs. ${formatter.format(metrics.totalFeesCollected)}",
+                liveClassesCount = liveClassesCount,
+                onOpenOnlineClasses = { onNavigateTab(11) }
+            )
         }
 
         // Metrics Grid (Row 2 - Financials)
@@ -211,7 +331,7 @@ fun AdminDashboardScreen(
                     subtitle = "Billed: Rs. ${formatter.format(metrics.totalFeesBilled)}",
                     icon = Icons.Default.AccountBalanceWallet,
                     containerColor = Color(0xFFEDE9FE),
-                    contentColor = Color(0xFF5B21B6),
+                    contentColor = Color(0xFF4C1D95),
                     modifier = Modifier.weight(1f),
                     onClick = { onNavigateTab(4) }
                 )
@@ -228,193 +348,39 @@ fun AdminDashboardScreen(
             }
         }
 
-        // Fee Sabilillah (FS) Summary Banner
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onNavigateTab(5) },
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.VolunteerActivism,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        Column {
-                            Text(
-                                text = "Fee Sabilillah (FS) Department",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                            Text(
-                                text = "${metrics.pendingFsCount} Applications Awaiting Review",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-                    Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = "Open FS",
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-            }
-        }
-
-        // Exams Management & Result Cards Banner
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onNavigateTab(10) }
-                    .testTag("dashboard_exams_btn"),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFE0F2FE))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Assessment,
-                            contentDescription = null,
-                            tint = Color(0xFF0369A1),
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Column {
-                            Text(
-                                text = "Exams, Marks & PDF Result Cards",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color(0xFF0C4A6E)
-                            )
-                            Text(
-                                text = "Manage Tests, Mid & Final Exams • Upload Marks • Print Student Result Cards & Class Reports",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF0369A1)
-                            )
-                        }
-                    }
-                    Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = "Open Exams Management",
-                        tint = Color(0xFF0369A1)
-                    )
-                }
-            }
-        }
-
-        // Quick Administrative Actions (2 rows covering all modules)
-        item {
-            Text(
-                text = "Academy Management Modules",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { onNavigateTab(2) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Teachers", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = { onNavigateTab(7) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.MeetingRoom, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Classes", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = { onNavigateTab(3) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Attendance", fontSize = 12.sp)
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { onNavigateTab(6) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.AutoStories, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Quran Log", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = { onNavigateTab(8) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Notices", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = { onNavigateTab(9) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Logins", fontSize = 12.sp)
-                }
-            }
-        }
-
         // Recent Payments Stream
         item {
             Text(
-                text = "Recent Fee Collection & Online QR Receipts",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                text = "Recent Fee Collection & QR Receipts",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                modifier = Modifier.padding(top = 4.dp)
             )
         }
 
         if (payments.isEmpty()) {
             item {
-                Text(
-                    text = "No fee payments recorded yet.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No fee payments recorded yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
             }
         } else {
-            items(payments.take(4)) { payment ->
-                Card(
+            items(payments.take(4), key = { it.id }) { payment ->
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
                 ) {
                     Row(
                         modifier = Modifier
@@ -423,24 +389,50 @@ fun AdminDashboardScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFFD1FAE5)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ReceiptLong,
+                                    contentDescription = null,
+                                    tint = Color(0xFF065F46),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = payment.studentName,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "${payment.receiptNumber} • ${payment.paymentMethod} • ${payment.paymentDate}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFFDCFCE7)
+                        ) {
                             Text(
-                                text = payment.studentName,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = "${payment.receiptNumber} • ${payment.paymentMethod} • ${payment.paymentDate}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "+ Rs. ${formatter.format(payment.amount)}",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF15803D)
+                                ),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
-                        Text(
-                            text = "+ Rs. ${formatter.format(payment.amount)}",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF15803D)
-                            )
-                        )
                     }
                 }
             }
@@ -461,6 +453,19 @@ fun AdminDashboardScreen(
                     onResult = onDone
                 )
             }
+        )
+    }
+
+    if (showGlobalSearchDialog) {
+        AdminGlobalSearchDialog(
+            students = allStudents,
+            teachers = allTeachers,
+            classes = allClasses,
+            exams = exams,
+            challans = allChallans,
+            onlineClasses = onlineClasses,
+            onNavigateTab = onNavigateTab,
+            onDismiss = { showGlobalSearchDialog = false }
         )
     }
 }

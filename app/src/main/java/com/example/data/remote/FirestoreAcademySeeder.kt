@@ -494,32 +494,82 @@ object FirestoreAcademySeeder {
             )
         ).await()
 
-        // 4. Create attendance, progress, challans, fs_records, announcements, exams, marks, tickets & vault
-        val batch = db.batch()
-        batch.set(db.collection("attendance").document(att1.id), FirestoreCloudMappers.buildAttendancePayload(att1, adminUid))
-        batch.set(db.collection("attendance").document(att2.id), FirestoreCloudMappers.buildAttendancePayload(att2, adminUid))
-        batch.set(db.collection("attendance").document(att3.id), FirestoreCloudMappers.buildAttendancePayload(att3, adminUid))
+        val oc1 = OnlineClassSession(
+            id = "oc_hifz1_morning",
+            title = "Morning Hifz Sabaq & Tajweed Live Halaqah",
+            classId = c1.id,
+            className = c1.name,
+            teacherId = t1.id,
+            teacherName = t1.fullName,
+            platform = OnlineClassPlatform.IN_APP_LIVE,
+            meetingLink = "https://live.hafizquranacademy.edu/room/oc_hifz1_morning",
+            meetingCode = "HQA-HIFZ1",
+            scheduledDate = today,
+            startTime = "08:00 AM",
+            endTime = "09:30 AM",
+            topicDescription = "Built-in HQA Live Studio: Sabaq hearing, Sabaq Spotlight & Makharij correction.",
+            status = OnlineClassStatus.SCHEDULED,
+            createdByRole = "ADMIN",
+            createdByName = "Nazim-e-Aala"
+        )
+        val oc2 = OnlineClassSession(
+            id = "oc_nazra1_afternoon",
+            title = "Madni Qaida & Nazra Live Session",
+            classId = c3.id,
+            className = c3.name,
+            teacherId = t2.id,
+            teacherName = t2.fullName,
+            platform = OnlineClassPlatform.ZOOM,
+            meetingLink = "https://zoom.us/j/92302345678",
+            meetingCode = "923 0234 5678",
+            scheduledDate = today,
+            startTime = "03:00 PM",
+            endTime = "04:15 PM",
+            topicDescription = "Tajweed pronunciation drill, Masnoon Duas & Namaz posture practice.",
+            status = OnlineClassStatus.SCHEDULED,
+            createdByRole = "ADMIN",
+            createdByName = "Nazim-e-Aala"
+        )
 
-        batch.set(db.collection("quran_progress").document(p1.id), FirestoreCloudMappers.buildProgressPayload(p1, c1.id, adminUid))
-        batch.set(db.collection("quran_progress").document(p2.id), FirestoreCloudMappers.buildProgressPayload(p2, c2.id, adminUid))
+        // 4. Create attendance, progress, challans, fs_records, announcements, exams, and online_classes in small batches
+        // so security rules stay well below per-batch lookup/expression limits.
+        val primaryOps = listOf(
+            db.collection("attendance").document(att1.id) to FirestoreCloudMappers.buildAttendancePayload(att1, adminUid),
+            db.collection("attendance").document(att2.id) to FirestoreCloudMappers.buildAttendancePayload(att2, adminUid),
+            db.collection("attendance").document(att3.id) to FirestoreCloudMappers.buildAttendancePayload(att3, adminUid),
+            db.collection("quran_progress").document(p1.id) to FirestoreCloudMappers.buildProgressPayload(p1, c1.id, adminUid),
+            db.collection("quran_progress").document(p2.id) to FirestoreCloudMappers.buildProgressPayload(p2, c2.id, adminUid),
+            db.collection("fee_challans").document(ch1.id) to FirestoreCloudMappers.buildChallanPayload(ch1, adminUid),
+            db.collection("fee_challans").document(ch3.id) to FirestoreCloudMappers.buildChallanPayload(ch3, adminUid),
+            db.collection("fs_records").document(fs1.id) to FirestoreCloudMappers.buildFsPayload(fs1, adminUid),
+            db.collection("announcements").document(ann1.id) to FirestoreCloudMappers.buildAnnouncementPayload(ann1, adminUid),
+            db.collection("exams").document(ex1.id) to FirestoreCloudMappers.buildExamPayload(ex1, adminUid),
+            db.collection("exams").document(ex2.id) to FirestoreCloudMappers.buildExamPayload(ex2, adminUid),
+            db.collection("online_classes").document(oc1.id) to FirestoreCloudMappers.buildOnlineClassPayload(oc1, adminUid),
+            db.collection("online_classes").document(oc2.id) to FirestoreCloudMappers.buildOnlineClassPayload(oc2, adminUid)
+        )
+        for (chunk in primaryOps.chunked(3)) {
+            val batch = db.batch()
+            chunk.forEach { (ref, payload) -> batch.set(ref, payload) }
+            batch.commit().await()
+        }
 
-        batch.set(db.collection("fee_challans").document(ch1.id), FirestoreCloudMappers.buildChallanPayload(ch1, adminUid))
-        batch.set(db.collection("fee_challans").document(ch3.id), FirestoreCloudMappers.buildChallanPayload(ch3, adminUid))
-
-        batch.set(db.collection("fs_records").document(fs1.id), FirestoreCloudMappers.buildFsPayload(fs1, adminUid))
-        batch.set(db.collection("announcements").document(ann1.id), FirestoreCloudMappers.buildAnnouncementPayload(ann1, adminUid))
-
-        batch.set(db.collection("exams").document(ex1.id), FirestoreCloudMappers.buildExamPayload(ex1, adminUid))
-        batch.set(db.collection("exams").document(ex2.id), FirestoreCloudMappers.buildExamPayload(ex2, adminUid))
-        batch.set(db.collection("exam_marks").document(mk1.id), FirestoreCloudMappers.buildExamMarkPayload(mk1, adminUid))
-        batch.set(db.collection("exam_marks").document(mk2.id), FirestoreCloudMappers.buildExamMarkPayload(mk2, adminUid))
-        batch.set(db.collection("exam_marks").document(mk3.id), FirestoreCloudMappers.buildExamMarkPayload(mk3, adminUid))
-
-        for (acc in accounts) {
-            val (ticketHash, ticketPayload) = FirestoreCloudMappers.buildAuthTicketPayload(acc, adminUid)
-            val vaultPayload = FirestoreCloudMappers.buildVaultPayload(acc, adminUid, ticketHash)
-            batch.set(db.collection("auth_tickets").document(ticketHash), ticketPayload)
-            batch.set(db.collection("admin_vault").document(acc.id), vaultPayload)
+        // 5. Commit exam marks AFTER exams exist on disk (rules check exists(exams/{examId})).
+        val secondaryOps = buildList {
+            add(db.collection("exam_marks").document(mk1.id) to FirestoreCloudMappers.buildExamMarkPayload(mk1, adminUid))
+            add(db.collection("exam_marks").document(mk2.id) to FirestoreCloudMappers.buildExamMarkPayload(mk2, adminUid))
+            add(db.collection("exam_marks").document(mk3.id) to FirestoreCloudMappers.buildExamMarkPayload(mk3, adminUid))
+            for (acc in accounts) {
+                val (ticketHash, ticketPayload) = FirestoreCloudMappers.buildAuthTicketPayload(acc, adminUid)
+                val vaultPayload = FirestoreCloudMappers.buildVaultPayload(acc, adminUid, ticketHash)
+                add(db.collection("auth_tickets").document(ticketHash) to ticketPayload)
+                add(db.collection("admin_vault").document(acc.id) to vaultPayload)
+            }
+        }
+        for (chunk in secondaryOps.chunked(3)) {
+            val batch = db.batch()
+            chunk.forEach { (ref, payload) -> batch.set(ref, payload) }
+            batch.commit().await()
         }
 
         val academyPayload = mapOf<String, Any>(
@@ -538,7 +588,6 @@ object FirestoreAcademySeeder {
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        batch.set(db.collection("academies").document(ACADEMY_ID), academyPayload)
-        batch.commit().await()
+        db.collection("academies").document(ACADEMY_ID).set(academyPayload).await()
     }
 }

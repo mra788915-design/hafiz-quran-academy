@@ -5,6 +5,8 @@ import android.content.Intent
 import android.graphics.*
 import android.graphics.pdf.PdfDocument
 import androidx.core.content.FileProvider
+import androidx.core.content.res.ResourcesCompat
+import com.example.R
 import com.example.data.models.AcademySettings
 import com.example.data.models.FeeChallan
 import java.io.File
@@ -55,7 +57,7 @@ object ChallanPdfGenerator {
         canvas: Canvas,
         challan: FeeChallan,
         settings: AcademySettings = AcademySettings(),
-        @Suppress("UNUSED_PARAMETER") context: Context? = null
+        context: Context? = null
     ) {
         canvas.drawColor(Color.WHITE)
 
@@ -67,7 +69,10 @@ object ChallanPdfGenerator {
         val gap = 16
         val startX = 20
 
-        val copyPaints = SetupPaints()
+        val jameelTypeface = context?.let {
+            runCatching { ResourcesCompat.getFont(it, R.font.jameel_noori_nastaleeq) }.getOrNull()
+        }
+        val copyPaints = SetupPaints(jameelTypeface)
 
         for (i in 0 until 3) {
             val left = startX + i * (copyWidth + gap)
@@ -354,7 +359,7 @@ object ChallanPdfGenerator {
         }
     }
 
-    private class SetupPaints {
+    private class SetupPaints(jameelTypeface: Typeface? = null) {
         val borderPaint = Paint().apply {
             color = Color.parseColor("#0F6841")
             style = Paint.Style.STROKE
@@ -375,7 +380,8 @@ object ChallanPdfGenerator {
         }
         val subtitlePaint = Paint().apply {
             color = Color.parseColor("#FFDF9B")
-            textSize = 6.5f
+            textSize = if (jameelTypeface != null) 7.8f else 6.5f
+            typeface = jameelTypeface ?: Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
             textAlign = Paint.Align.CENTER
             isAntiAlias = true
         }

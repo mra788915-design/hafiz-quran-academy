@@ -16,6 +16,7 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.data.models.AcademySettings
 import com.example.data.models.Student
@@ -343,12 +344,16 @@ object CertificatePrintHelper {
         }
         canvas.drawRoundRect(topHeaderRect, 10f, 10f, headerGoldBorder)
 
+        val jameelTypeface = context?.let {
+            runCatching { ResourcesCompat.getFont(it, R.font.jameel_noori_nastaleeq) }.getOrNull()
+        }
+
         // Bismillah & Academy Title inside Emerald Header
         val bismillahPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = goldSoft
-            textSize = 18f
+            textSize = 20f
             textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            typeface = jameelTypeface ?: Typeface.create(Typeface.SERIF, Typeface.BOLD)
         }
         canvas.drawText("بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ", centerX, 68f, bismillahPaint)
 
@@ -363,11 +368,11 @@ object CertificatePrintHelper {
 
         val urduSubtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = goldSoft
-            textSize = 13f
+            textSize = 14.5f
             textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            typeface = jameelTypeface ?: Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
-        canvas.drawText("حفظ قرآن اکیڈمی • ${settings.tagline}", centerX, 116f, urduSubtitlePaint)
+        canvas.drawText("حفظ قرآن اکیڈمی • ${settings.tagline}", centerX, 117f, urduSubtitlePaint)
 
         // Serial No (Left) & Admission No (Right) row below header
         val serialNo = buildDefaultCertificateSerial(student)

@@ -471,6 +471,179 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["markId", "academyId", "adminUid", "examId", "examTitle", "examType", "subjectName", "examDate", "academicTerm", "classId", "className", "studentId", "studentName", "admissionNumber", "obtainedMarks", "totalMarks", "passingMarks", "grade", "isAbsent", "remarks", "gradedByTeacherId", "gradedByTeacherName", "createdAt", "updatedAt"]
+    },
+    "CloudNotification": {
+      "title": "CloudNotification",
+      "description": "Real-time cross-portal notification record with single-field recipientScopes routing for zero-index live queries.",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "category": { "type": "string", "enum": ["ATTENDANCE", "QURAN_LOG", "NAMAZ_LOG", "QAIDA_LOG", "EXAM", "EXAM_MARKS", "LEAVE_REQUEST", "FEE_CHALLAN", "FEE_PAYMENT", "CERTIFICATE", "ANNOUNCEMENT", "ONLINE_CLASS", "GENERAL"] },
+        "targetRoles": { "type": "array" },
+        "targetStudentId": { "type": "string" },
+        "targetClassId": { "type": "string" },
+        "targetTeacherId": { "type": "string" },
+        "recipientScopes": { "type": "array" },
+        "actorRole": { "type": "string", "enum": ["ADMIN", "TEACHER", "PARENT"] },
+        "actorName": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notificationId", "academyId", "adminUid", "title", "message", "category", "targetRoles", "targetStudentId", "targetClassId", "targetTeacherId", "recipientScopes", "actorRole", "actorName", "actorUid", "createdAt", "updatedAt"]
+    },
+    "CloudOnlineClass": {
+      "title": "CloudOnlineClass",
+      "description": "Scheduled or live online Halaqah class session with meeting link, platform, and status managed by Admin and assigned Class Teachers.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "title": { "type": "string" },
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "platform": { "type": "string", "enum": ["IN_APP_LIVE", "GOOGLE_MEET", "ZOOM", "WHATSAPP", "MICROSOFT_TEAMS", "OTHER"] },
+        "meetingLink": { "type": "string" },
+        "meetingCode": { "type": "string" },
+        "scheduledDate": { "type": "string" },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "topicDescription": { "type": "string" },
+        "status": { "type": "string", "enum": ["SCHEDULED", "LIVE_NOW", "COMPLETED", "CANCELLED"] },
+        "createdByRole": { "type": "string", "enum": ["ADMIN", "TEACHER"] },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "academyId", "adminUid", "title", "classId", "className", "teacherId", "teacherName", "platform", "meetingLink", "meetingCode", "scheduledDate", "startTime", "endTime", "topicDescription", "status", "createdByRole", "createdByName", "createdAt", "updatedAt"]
+    },
+    "CloudClassroomRoomState": {
+      "title": "CloudClassroomRoomState",
+      "description": "Live in-app classroom Sabaq/Tajweed spotlight & host control state synced by Teacher or Admin. Clients submit FieldValue.serverTimestamp().",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "classId": { "type": "string" },
+        "sabaqTitle": { "type": "string" },
+        "sabaqFocusText": { "type": "string" },
+        "recitationMode": { "type": "string", "enum": ["SABAQ", "SABQI", "MANZIL", "QAIDA", "NAMAZ_DUA", "TAJWEED_DRILL", "GENERAL"] },
+        "activeSpeakerUid": { "type": "string" },
+        "activeSpeakerName": { "type": "string" },
+        "teacherMuteEpoch": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "academyId", "adminUid", "classId", "sabaqTitle", "sabaqFocusText", "recitationMode", "activeSpeakerUid", "activeSpeakerName", "teacherMuteEpoch", "createdAt", "updatedAt"]
+    },
+    "CloudClassroomParticipant": {
+      "title": "CloudClassroomParticipant",
+      "description": "Live presence and audio/video state of a user inside an in-app HQA Live Classroom.",
+      "type": "object",
+      "properties": {
+        "participantUid": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "classId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "TEACHER", "PARENT"] },
+        "linkedStudentIds": { "type": "array" },
+        "isMicOn": { "type": "boolean" },
+        "isCamOn": { "type": "boolean" },
+        "isHandRaised": { "type": "boolean" },
+        "isPresentInRoom": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUid", "sessionId", "academyId", "adminUid", "classId", "displayName", "role", "linkedStudentIds", "isMicOn", "isCamOn", "isHandRaised", "isPresentInRoom", "createdAt", "updatedAt"]
+    },
+    "CloudClassroomMessage": {
+      "title": "CloudClassroomMessage",
+      "description": "Live in-class Q&A chat message or praise reaction.",
+      "type": "object",
+      "properties": {
+        "msgId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "classId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["ADMIN", "TEACHER", "PARENT"] },
+        "messageText": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["CHAT", "REACTION", "QUESTION", "SABAQ_CUE"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["msgId", "sessionId", "academyId", "adminUid", "classId", "senderUid", "senderName", "senderRole", "messageText", "messageType", "createdAt", "updatedAt"]
+    },
+    "CloudClassroomStroke": {
+      "title": "CloudClassroomStroke",
+      "description": "Live chalkboard drawing stroke created by Teacher or Admin inside an in-app classroom.",
+      "type": "object",
+      "properties": {
+        "strokeId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "classId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "colorHex": { "type": "string" },
+        "strokeWidth": { "type": "number" },
+        "points": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["strokeId", "sessionId", "academyId", "adminUid", "classId", "authorUid", "colorHex", "strokeWidth", "points", "createdAt", "updatedAt"]
+    },
+    "CloudClassroomSignal": {
+      "title": "CloudClassroomSignal",
+      "description": "WebRTC peer-to-peer SDP Offer/Answer and ICE candidate signaling packet.",
+      "type": "object",
+      "properties": {
+        "signalId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "classId": { "type": "string" },
+        "fromUid": { "type": "string" },
+        "toUid": { "type": "string" },
+        "signalType": { "type": "string", "enum": ["OFFER", "ANSWER", "ICE"] },
+        "sdp": { "type": "string" },
+        "sdpMid": { "type": "string" },
+        "sdpMLineIndex": { "type": "integer" },
+        "candidate": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["signalId", "sessionId", "academyId", "adminUid", "classId", "fromUid", "toUid", "signalType", "sdp", "sdpMid", "sdpMLineIndex", "candidate", "createdAt", "updatedAt"]
+    },
+    "CloudHoliday": {
+      "title": "CloudHoliday",
+      "description": "Academy-wide holiday / closure record with explicit date and reason displayed on Attendance Calendars across Admin, Teacher, and Parent portals.",
+      "type": "object",
+      "properties": {
+        "holidayId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "date": { "type": "string" },
+        "title": { "type": "string" },
+        "reason": { "type": "string" },
+        "holidayType": { "type": "string", "enum": ["ACADEMY_BREAK", "ISLAMIC_FESTIVAL", "NATIONAL", "SPECIAL"] },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["holidayId", "academyId", "adminUid", "date", "title", "reason", "holidayType", "createdByName", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -540,11 +713,43 @@
     },
     "/exams/{examId}": {
       "schema": "CloudExam",
-      "description": "Exam schedules (TEST, MID_EXAM, FINAL_EXAM) managed exclusively by Admin."
+      "description": "Exam schedules (TEST, MID_EXAM, FINAL_EXAM) managed by Admin and assigned Class Teachers."
     },
     "/exam_marks/{markId}": {
       "schema": "CloudExamMark",
       "description": "Student exam marks uploaded by Teacher/Admin and viewed by Parents."
+    },
+    "/notifications/{notificationId}": {
+      "schema": "CloudNotification",
+      "description": "Real-time scoped notifications across Admin, Teacher, and Parent portals."
+    },
+    "/online_classes/{sessionId}": {
+      "schema": "CloudOnlineClass",
+      "description": "Scheduled and live online Halaqah class sessions with join links or built-in HQA Live Room."
+    },
+    "/online_classes/{sessionId}/room_state/{docId}": {
+      "schema": "CloudClassroomRoomState",
+      "description": "Live Sabaq spotlight & teacher room controls inside built-in classroom."
+    },
+    "/online_classes/{sessionId}/participants/{participantUid}": {
+      "schema": "CloudClassroomParticipant",
+      "description": "Live classroom participant roster, mic/cam status, and hand-raise queue."
+    },
+    "/online_classes/{sessionId}/messages/{msgId}": {
+      "schema": "CloudClassroomMessage",
+      "description": "Live classroom Q&A chat and praise reactions."
+    },
+    "/online_classes/{sessionId}/whiteboard/{strokeId}": {
+      "schema": "CloudClassroomStroke",
+      "description": "Live chalkboard strokes drawn by Ustadh/Admin."
+    },
+    "/online_classes/{sessionId}/signals/{signalId}": {
+      "schema": "CloudClassroomSignal",
+      "description": "Scoped WebRTC SDP/ICE signaling packets between joined classroom peers."
+    },
+    "/holidays/{holidayId}": {
+      "schema": "CloudHoliday",
+      "description": "Official Academy holiday / chutti dates and reasons managed by Admin and readable by enrolled Teachers and Parents."
     }
   }
 }
