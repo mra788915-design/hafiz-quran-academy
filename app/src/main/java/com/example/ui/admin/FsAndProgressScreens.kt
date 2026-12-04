@@ -27,6 +27,13 @@ import com.example.ui.components.AnimatedPillTabRow
 import com.example.ui.components.EmptyPlaceholderCard
 import com.example.ui.components.PortalTabSpec
 import com.example.ui.components.StatusBadge
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.*
@@ -123,10 +130,11 @@ fun FeeSabilillahScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    val isDark = LocalIsDarkTheme.current
                                     when (record.approvalStatus) {
-                                        ApprovalStatus.APPROVED -> StatusBadge("APPROVED", Color(0xFFD1E7DD), Color(0xFF0F5132))
-                                        ApprovalStatus.PENDING -> StatusBadge("PENDING", Color(0xFFFEF3C7), Color(0xFF92400E))
-                                        ApprovalStatus.REJECTED -> StatusBadge("REJECTED", Color(0xFFFEE2E2), Color(0xFF991B1B))
+                                        ApprovalStatus.APPROVED -> StatusBadge("APPROVED", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+                                        ApprovalStatus.PENDING -> StatusBadge("PENDING", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                                        ApprovalStatus.REJECTED -> StatusBadge("REJECTED", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
                                     }
                                 }
 

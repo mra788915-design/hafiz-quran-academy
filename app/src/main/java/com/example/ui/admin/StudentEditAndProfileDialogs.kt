@@ -28,6 +28,15 @@ import com.example.data.models.StudentStatus
 import com.example.data.models.Teacher
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.StudentDigitalIdCardDialog
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveNeutralChipBg
+import com.example.ui.theme.adaptiveNeutralChipFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -120,11 +129,12 @@ fun StudentProfileDialog(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
+                    val isDark = LocalIsDarkTheme.current
                     when (student.status) {
-                        StudentStatus.ACTIVE -> StatusBadge("ACTIVE", Color(0xFFD1E7DD), Color(0xFF0F5132))
-                        StudentStatus.COMPLETED -> StatusBadge("COMPLETED • SANAD", Color(0xFFFEF3C7), Color(0xFF92400E))
-                        StudentStatus.INACTIVE -> StatusBadge("INACTIVE", Color(0xFFE5E7EB), Color(0xFF374151))
-                        StudentStatus.WITHDRAWN -> StatusBadge("WITHDRAWN", Color(0xFFFEE2E2), Color(0xFF991B1B))
+                        StudentStatus.ACTIVE -> StatusBadge("ACTIVE", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+                        StudentStatus.COMPLETED -> StatusBadge("COMPLETED • SANAD", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                        StudentStatus.INACTIVE -> StatusBadge("INACTIVE", adaptiveNeutralChipBg(isDark), adaptiveNeutralChipFg(isDark))
+                        StudentStatus.WITHDRAWN -> StatusBadge("WITHDRAWN", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
                     }
                 }
 
@@ -165,8 +175,8 @@ fun StudentProfileDialog(
                 Button(
                     onClick = onIssueOrViewCertificate,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF0B4F32),
-                        contentColor = Color.White
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier
                         .fillMaxWidth()

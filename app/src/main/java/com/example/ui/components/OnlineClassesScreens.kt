@@ -35,6 +35,17 @@ import androidx.compose.ui.window.Dialog
 import com.example.data.models.*
 import com.example.live.InAppLiveClassroomDialog
 import com.example.ui.AcademyViewModel
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveInfoBg
+import com.example.ui.theme.adaptiveInfoFg
+import com.example.ui.theme.adaptivePurpleBg
+import com.example.ui.theme.adaptivePurpleFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import com.example.ui.theme.formatBilingualUrduText
 import java.text.SimpleDateFormat
 import java.util.*
@@ -494,14 +505,15 @@ fun OnlineClassSessionCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val isDark = LocalIsDarkTheme.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
     val (statusLabel, statusBg, statusFg) = when (session.status) {
         OnlineClassStatus.LIVE_NOW -> Triple("LIVE NOW", Color(0xFFDC2626), Color.White)
-        OnlineClassStatus.SCHEDULED -> Triple("SCHEDULED", Color(0xFFDBEAFE), Color(0xFF1E40AF))
-        OnlineClassStatus.COMPLETED -> Triple("COMPLETED", Color(0xFFD1FAE5), Color(0xFF065F46))
-        OnlineClassStatus.CANCELLED -> Triple("CANCELLED", Color(0xFFFEE2E2), Color(0xFF991B1B))
+        OnlineClassStatus.SCHEDULED -> Triple("SCHEDULED", adaptiveInfoBg(isDark), adaptiveInfoFg(isDark))
+        OnlineClassStatus.COMPLETED -> Triple("COMPLETED", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+        OnlineClassStatus.CANCELLED -> Triple("CANCELLED", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
     }
 
     Surface(
@@ -510,7 +522,7 @@ fun OnlineClassSessionCard(
             .testTag("online_class_card_${session.id}"),
         shape = RoundedCornerShape(18.dp),
         color = if (session.status == OnlineClassStatus.LIVE_NOW) {
-            Color(0xFFECFDF5)
+            adaptiveSuccessBg(isDark).copy(alpha = if (isDark) 0.4f else 0.55f)
         } else {
             MaterialTheme.colorScheme.surface
         },
@@ -532,8 +544,8 @@ fun OnlineClassSessionCard(
                     StatusBadge(text = statusLabel, containerColor = statusBg, contentColor = statusFg)
                     StatusBadge(
                         text = session.platform.displayLabel,
-                        containerColor = Color(0xFFEDE9FE),
-                        contentColor = Color(0xFF5B21B6)
+                        containerColor = adaptivePurpleBg(isDark),
+                        contentColor = adaptivePurpleFg(isDark)
                     )
                 }
                 Text(
@@ -689,8 +701,8 @@ fun OnlineClassSessionCard(
                         FilledTonalButton(
                             onClick = onGoLive,
                             colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = Color(0xFFDCFCE7),
-                                contentColor = Color(0xFF166534)
+                                containerColor = adaptiveSuccessBg(isDark),
+                                contentColor = adaptiveSuccessFg(isDark)
                             ),
                             modifier = Modifier
                                 .height(36.dp)
@@ -705,8 +717,8 @@ fun OnlineClassSessionCard(
                         FilledTonalButton(
                             onClick = onMarkCompleted,
                             colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = Color(0xFFFEF3C7),
-                                contentColor = Color(0xFF92400E)
+                                containerColor = adaptiveWarningBg(isDark),
+                                contentColor = adaptiveWarningFg(isDark)
                             ),
                             modifier = Modifier
                                 .height(36.dp)
@@ -881,10 +893,12 @@ fun CreateOrEditOnlineClassDialog(
 
                 Spacer(modifier = Modifier.height(8.dp))
                 if (platform == OnlineClassPlatform.IN_APP_LIVE) {
+                    val isDark = LocalIsDarkTheme.current
+                    val studioFg = adaptiveSuccessFg(isDark)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFFECFDF5),
-                        border = BorderStroke(1.dp, Color(0xFF10B981)),
+                        color = adaptiveSuccessBg(isDark),
+                        border = BorderStroke(1.dp, studioFg.copy(alpha = 0.5f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -892,17 +906,17 @@ fun CreateOrEditOnlineClassDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Default.Sensors, contentDescription = null, tint = Color(0xFF047857))
+                            Icon(Icons.Default.Sensors, contentDescription = null, tint = studioFg)
                             Column {
                                 Text(
                                     text = "Built-In HQA Live Studio Selected",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = Color(0xFF064E3B)
+                                    color = studioFg
                                 )
                                 Text(
                                     text = "No Zoom or Meet needed! Video/Audio room, Sabaq Spotlight & Interactive Chalkboard are auto-generated inside the app.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF065F46)
+                                    color = studioFg.copy(alpha = 0.88f)
                                 )
                             }
                         }

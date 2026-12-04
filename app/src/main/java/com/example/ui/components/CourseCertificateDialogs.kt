@@ -28,6 +28,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.models.AcademySettings
 import com.example.data.models.Student
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
 import com.example.util.CertificatePrintHelper
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -348,8 +351,8 @@ fun CertificatePreviewAndPrintDialog(
                         CertificatePrintHelper.printCertificate(context, student, settings)
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF0B4F32),
-                        contentColor = Color.White
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -537,15 +540,16 @@ fun ChangeOrResetAdminCredentialsDialog(
                 )
 
                 if (errorMsg != null) {
+                    val isDark = LocalIsDarkTheme.current
                     Spacer(modifier = Modifier.height(10.dp))
                     Surface(
-                        color = Color(0xFFFEE2E2),
+                        color = adaptiveErrorBg(isDark),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = errorMsg!!,
-                            color = Color(0xFF991B1B),
+                            color = adaptiveErrorFg(isDark),
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                             modifier = Modifier.padding(10.dp)
                         )

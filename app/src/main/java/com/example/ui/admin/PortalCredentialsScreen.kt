@@ -31,6 +31,15 @@ import com.example.ui.AcademyViewModel
 import com.example.ui.components.ChangeOrResetAdminCredentialsDialog
 import com.example.ui.components.EmptyPlaceholderCard
 import com.example.ui.components.StatusBadge
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptivePurpleBg
+import com.example.ui.theme.adaptivePurpleFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 
 @Composable
 fun PortalCredentialsScreen(
@@ -383,14 +392,15 @@ private fun CredentialVaultCard(
                         )
                     }
                 }
+                val isDark = LocalIsDarkTheme.current
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     when (account.role) {
-                        UserRole.ADMIN -> StatusBadge("ADMIN APP", Color(0xFFD1E7DD), Color(0xFF0F5132))
-                        UserRole.TEACHER -> StatusBadge("TEACHER APP", Color(0xFFEDE9FE), Color(0xFF5B21B6))
-                        UserRole.PARENT -> StatusBadge("PARENT APP", Color(0xFFFEF3C7), Color(0xFF92400E))
+                        UserRole.ADMIN -> StatusBadge("ADMIN APP", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+                        UserRole.TEACHER -> StatusBadge("TEACHER APP", adaptivePurpleBg(isDark), adaptivePurpleFg(isDark))
+                        UserRole.PARENT -> StatusBadge("PARENT APP", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
                     }
                     if (!account.isActive) {
-                        StatusBadge("SUSPENDED", Color(0xFFFEE2E2), Color(0xFF991B1B))
+                        StatusBadge("SUSPENDED", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
                     }
                 }
             }

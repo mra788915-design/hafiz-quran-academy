@@ -35,9 +35,10 @@ import com.example.ui.admin.NamazLogCardItem
 import com.example.ui.admin.QuranProgressCardItem
 import com.example.ui.admin.StudentExamMarkRowCard
 import com.example.ui.admin.StudentOverallPerformanceSummaryCard
+import com.example.ui.components.AiIslamicQuizScreen
 import com.example.ui.components.AnimatedEmeraldProgressBar
 import com.example.ui.components.AttendanceCalendarCard
-import com.example.ui.components.AttendanceStatusChip
+import com.example.ui.components.BoardResultSearchScreen
 import com.example.ui.components.CertificatePreviewAndPrintDialog
 import com.example.ui.components.ChallanStatusBadge
 import com.example.ui.components.EmptyPlaceholderCard
@@ -52,6 +53,12 @@ import com.example.ui.components.StudentDigitalIdCardDialog
 import com.example.ui.components.SubmitLeaveRequestDialog
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import com.example.util.ChallanPdfGenerator
 import com.example.util.ExamReportPdfGenerator
 import java.text.NumberFormat
@@ -68,7 +75,8 @@ fun ParentPortalMainScreen(
     val announcements by viewModel.announcements.collectAsState(initial = emptyList())
     val allOnlineClasses by viewModel.onlineClasses.collectAsState(initial = emptyList())
     val holidays by viewModel.holidays.collectAsState(initial = emptyList())
-    val settings = viewModel.repository.settings
+    val settings by viewModel.academySettings.collectAsState()
+    val claimedRollNumbers by viewModel.claimedParentRollNumbers.collectAsState()
 
     // STRICT PARENT PRIVACY ISOLATION: Only show students explicitly linked by Admin
     val myChildren = remember(allStudents, currentUser) {
@@ -81,6 +89,7 @@ fun ParentPortalMainScreen(
     }
 
     var selectedSection by remember { mutableStateOf<Int?>(null) } // null = 2-Column Home Grid
+    var showBoardResultSearch by remember { mutableStateOf(false) }
     var showChildSwitcherDialog by remember { mutableStateOf(false) }
     var selectedLogSubTab by remember { mutableStateOf(0) } // 0: Quran, 1: Namaz, 2: Madni Qaida
     var showSubmitLeaveDialog by remember { mutableStateOf(false) }
@@ -89,8 +98,20 @@ fun ParentPortalMainScreen(
     var showChildDigitalIdCard by remember { mutableStateOf(false) }
     val formatter = remember { NumberFormat.getNumberInstance(Locale.US) }
 
-    BackHandler(enabled = selectedSection != null) {
+    BackHandler(enabled = selectedSection != null && !showBoardResultSearch) {
         selectedSection = null
+    }
+
+    if (showBoardResultSearch) {
+        BackHandler { showBoardResultSearch = false }
+        BoardResultSearchScreen(
+            viewModel = viewModel,
+            onBackClick = { showBoardResultSearch = false },
+            suggestedStudents = emptyList(),
+            initialRollNumber = "",
+            modifier = modifier
+        )
+        return
     }
 
     val childProgress by remember(selectedChild) {
@@ -138,6 +159,14 @@ fun ParentPortalMainScreen(
     val unpaidChallansCount = remember(childChallans) {
         childChallans.count { it.remainingBalance > 0 }
     }
+    val uploadedChildMarks = remember(childExamMarks) {
+        childExamMarks.filter { it.gradedByTeacherId != "ai_quiz_bot" }
+    }
+    val aiPracticeMarks = remember(childExamMarks) {
+        childExamMarks.filter { it.gradedByTeacherId == "ai_quiz_bot" }
+    }
+    val activeChildNormalizedRoll = selectedChild?.admissionNumber?.trim()?.uppercase(Locale.US).orEmpty()
+    val isChildResultClaimed = activeChildNormalizedRoll.isNotBlank() && activeChildNormalizedRoll in claimedRollNumbers
     var parentExamFilter by remember { mutableStateOf<ExamType?>(null) }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -166,7 +195,9 @@ fun ParentPortalMainScreen(
                 3 -> "Academy Notices & Alerts"
                 4 -> "Exam Results & PDF Card"
                 5 -> "Online Live Classes"
-                else -> "Quran, Qaida & Duas"
+                6 -> "Quran, Qaida & Duas"
+                7 -> "AI Islamic Quiz Studio"
+                else -> "Islamic Kids Games"
             }
             PortalSubScreenBackBar(
                 title = sectionTitle,
@@ -234,10 +265,13 @@ fun ParentPortalMainScreen(
 
                     if (selectedChild?.status == StudentStatus.COMPLETED) {
                         item {
+                            val isDark = LocalIsDarkTheme.current
+                            val certBg = adaptiveWarningBg(isDark)
+                            val certFg = adaptiveWarningFg(isDark)
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))
+                                colors = CardDefaults.cardColors(containerColor = certBg)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -254,27 +288,27 @@ fun ParentPortalMainScreen(
                                         Icon(
                                             imageVector = Icons.Default.WorkspacePremium,
                                             contentDescription = null,
-                                            tint = Color(0xFF92400E),
+                                            tint = certFg,
                                             modifier = Modifier.size(28.dp)
                                         )
                                         Column {
                                             Text(
                                                 text = "MashaAllah! Course Completed",
                                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = Color(0xFF78350F)
+                                                color = certFg
                                             )
                                             Text(
                                                 text = selectedChild?.completedCourse?.ifBlank { selectedChild?.quranLevel ?: "" } ?: "",
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = Color(0xFF92400E)
+                                                color = certFg.copy(alpha = 0.88f)
                                             )
                                         }
                                     }
                                     Button(
                                         onClick = { showChildCertificatePreview = true },
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFF0B4F32),
-                                            contentColor = Color.White
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
                                         ),
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.testTag("parent_view_certificate_btn")
@@ -356,10 +390,14 @@ fun ParentPortalMainScreen(
                         ) {
                             PortalMenuGridCard(
                                 title = "Exam Results",
-                                subtitle = "Marks & Result Card",
+                                subtitle = when {
+                                    isChildResultClaimed && uploadedChildMarks.isNotEmpty() -> "Marks & Result Card"
+                                    uploadedChildMarks.isNotEmpty() -> "Search Roll No. to Unlock"
+                                    else -> "Pending Upload / Search"
+                                },
                                 icon = Icons.Default.Assessment,
                                 accentColor = Color(0xFFF59E0B),
-                                badgeText = "${childExamMarks.size}",
+                                badgeText = if (isChildResultClaimed && uploadedChildMarks.isNotEmpty()) "${uploadedChildMarks.size}" else "Roll #",
                                 onClick = { selectedSection = 4 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -406,6 +444,37 @@ fun ParentPortalMainScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("parent_home_apply_leave_btn")
+                            )
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            PortalMenuGridCard(
+                                title = "AI Islamic Quiz",
+                                subtitle = "Gemini & Offline Marks",
+                                icon = Icons.Default.AutoAwesome,
+                                accentColor = Color(0xFF6D28D9),
+                                badgeText = "AI QUIZ",
+                                showLiveDot = true,
+                                onClick = { selectedSection = 7 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_ai_quiz")
+                            )
+                            PortalMenuGridCard(
+                                title = "Islamic Games",
+                                subtitle = "Huroof, Wudu & Ayah",
+                                icon = Icons.Default.Extension,
+                                accentColor = Color(0xFF0D9488),
+                                badgeText = "4 GAMES",
+                                onClick = { selectedSection = 8 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_islamic_games")
                             )
                         }
                     }
@@ -516,30 +585,33 @@ fun ParentPortalMainScreen(
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                     item {
+                                        val isDark = LocalIsDarkTheme.current
+                                        val cardBg = adaptiveSuccessBg(isDark)
+                                        val cardFg = adaptiveSuccessFg(isDark)
                                         val latest = childNamazLogs.first()
                                         Card(
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = RoundedCornerShape(16.dp),
-                                            colors = CardDefaults.cardColors(containerColor = Color(0xFFD1E7DD))
+                                            colors = CardDefaults.cardColors(containerColor = cardBg)
                                         ) {
                                             Column(modifier = Modifier.padding(16.dp)) {
                                                 Text(
                                                     text = "Latest Namaz & Tarbiyah Update",
                                                     style = MaterialTheme.typography.labelMedium,
-                                                    color = Color(0xFF0F5132)
+                                                    color = cardFg
                                                 )
                                                 Spacer(modifier = Modifier.height(4.dp))
                                                 Text(
                                                     text = "${latest.prayerName} • ${latest.date}",
                                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                                    color = Color(0xFF0F5132)
+                                                    color = cardFg
                                                 )
                                                 if (latest.duaOrSurahTopic.isNotBlank()) {
                                                     Spacer(modifier = Modifier.height(4.dp))
                                                     Text(
                                                         text = "Topic: ${latest.duaOrSurahTopic}",
                                                         style = MaterialTheme.typography.bodySmall,
-                                                        color = Color(0xFF0F5132)
+                                                        color = cardFg
                                                     )
                                                 }
                                                 if (latest.nextTarget.isNotBlank()) {
@@ -547,7 +619,7 @@ fun ParentPortalMainScreen(
                                                     Text(
                                                         text = "Next Target: ${latest.nextTarget}",
                                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                                        color = Color(0xFF0F5132)
+                                                        color = cardFg
                                                     )
                                                 }
                                             }
@@ -643,10 +715,13 @@ fun ParentPortalMainScreen(
                     }
 
                     item {
+                        val isDark = LocalIsDarkTheme.current
+                        val attBg = adaptiveSuccessBg(isDark)
+                        val attFg = adaptiveSuccessFg(isDark)
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFFD1FAE5))
+                            colors = CardDefaults.cardColors(containerColor = attBg)
                         ) {
                             Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                                 Row(
@@ -655,17 +730,17 @@ fun ParentPortalMainScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Column {
-                                        Text("Overall Attendance Rate", style = MaterialTheme.typography.labelMedium, color = Color(0xFF065F46))
-                                        Text(String.format(Locale.US, "%.0f%%", percent), style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = Color(0xFF064E3B))
-                                        Text("$presentAtt Present of $totalAtt Days", style = MaterialTheme.typography.bodySmall, color = Color(0xFF065F46))
+                                        Text("Overall Attendance Rate", style = MaterialTheme.typography.labelMedium, color = attFg)
+                                        Text(String.format(Locale.US, "%.0f%%", percent), style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = attFg)
+                                        Text("$presentAtt Present of $totalAtt Days", style = MaterialTheme.typography.bodySmall, color = attFg)
                                     }
-                                    Icon(Icons.Default.FactCheck, contentDescription = null, tint = Color(0xFF065F46), modifier = Modifier.size(36.dp))
+                                    Icon(Icons.Default.FactCheck, contentDescription = null, tint = attFg, modifier = Modifier.size(36.dp))
                                 }
                                 Spacer(modifier = Modifier.height(10.dp))
                                 AnimatedEmeraldProgressBar(
                                     progress = (percent / 100.0).toFloat(),
-                                    trackColor = Color(0xFF065F46).copy(alpha = 0.16f),
-                                    fillColor = Color(0xFF059669),
+                                    trackColor = attFg.copy(alpha = 0.16f),
+                                    fillColor = MaterialTheme.colorScheme.primary,
                                     height = 8.dp
                                 )
                             }
@@ -709,42 +784,6 @@ fun ParentPortalMainScreen(
                             )
                         }
                     }
-
-                    item {
-                        Text(
-                            text = "Daily Attendance History",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                    }
-
-                    if (childAttendance.isEmpty()) {
-                        item {
-                            Text("No attendance recorded yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    } else {
-                        items(childAttendance, key = { it.id }) { att ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column {
-                                        Text(att.date, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
-                                        if (att.remarks.isNotBlank()) {
-                                            Text(att.remarks, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                    AttendanceStatusChip(att.status)
-                                }
-                            }
-                        }
-                    }
                 }
             }
             2 -> {
@@ -761,44 +800,57 @@ fun ParentPortalMainScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         item {
+                            val isDark = LocalIsDarkTheme.current
+                            val qrBg = adaptiveSuccessBg(isDark)
+                            val qrFg = adaptiveSuccessFg(isDark)
                             // Online Payment Accounts Info Card
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFFD1E7DD))
+                                colors = CardDefaults.cardColors(containerColor = qrBg)
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = Color(0xFF0F5132))
+                                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = qrFg)
                                         Text(
                                             text = "Online Fee Payment (JazzCash & EasyPaisa)",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = Color(0xFF0F5132)
+                                            color = qrFg
                                         )
                                     }
                                     Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = "JazzCash Account: ${settings.jazzCashNumber}\nEasyPaisa Account: ${settings.easyPaisaNumber}",
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace
-                                        ),
-                                        color = Color(0xFF0F5132)
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = "Printed 3-copy PDF challans include scannable QR codes for JazzCash, EasyPaisa, and Banking Apps.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFF0F5132).copy(alpha = 0.85f)
-                                    )
+                                     Text(
+                                         text = buildString {
+                                             append("EasyPaisa: ${settings.easyPaisaNumber}")
+                                             append(" (${settings.onlineAccountTitle})")
+                                             append("\nJazzCash: ${settings.jazzCashNumber}")
+                                             if (settings.bankName.isNotBlank() && settings.bankAccountNumber.isNotBlank()) {
+                                                 append("\nBank (${settings.bankName}): ${settings.bankAccountNumber}")
+                                             }
+                                         },
+                                         style = MaterialTheme.typography.bodySmall.copy(
+                                             fontWeight = FontWeight.Bold,
+                                             fontFamily = FontFamily.Monospace
+                                         ),
+                                         color = qrFg
+                                     )
+                                     Spacer(modifier = Modifier.height(4.dp))
+                                     Text(
+                                         text = settings.paymentInstructions.ifBlank {
+                                             "Printed 3-copy PDF challans include scannable QR codes for JazzCash, EasyPaisa, and Banking Apps."
+                                         },
+                                         style = MaterialTheme.typography.bodySmall,
+                                         color = qrFg.copy(alpha = 0.85f)
+                                     )
                                 }
                             }
                         }
 
                         items(childChallans) { challan ->
+                            val isDark = LocalIsDarkTheme.current
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp),
@@ -872,18 +924,18 @@ fun ParentPortalMainScreen(
                                             "Rs. ${formatter.format(challan.remainingBalance)}",
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (challan.remainingBalance > 0) Color(0xFFDC2626) else Color(0xFF15803D)
+                                                color = if (challan.remainingBalance > 0) adaptiveErrorFg(isDark) else adaptiveSuccessFg(isDark)
                                             )
                                         )
                                     }
 
                                     Spacer(modifier = Modifier.height(6.dp))
-                                    Text("Due Date: ${challan.dueDate}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFC62828))
+                                    Text("Due Date: ${challan.dueDate}", style = MaterialTheme.typography.bodySmall, color = adaptiveErrorFg(isDark))
                                     if (challan.transactionRef.isNotBlank()) {
                                         Text(
                                             "Payment Ref: ${challan.transactionRef} (${challan.paymentMethod})",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color(0xFF15803D)
+                                            color = adaptiveSuccessFg(isDark)
                                         )
                                     }
 
@@ -957,11 +1009,12 @@ fun ParentPortalMainScreen(
                         icon = Icons.Default.Assessment
                     )
                 } else {
-                    val filteredMarks = remember(childExamMarks, parentExamFilter) {
-                        if (parentExamFilter == null) childExamMarks
-                        else childExamMarks.filter { it.examType == parentExamFilter }
+                    val filteredMarks = remember(uploadedChildMarks, parentExamFilter) {
+                        if (parentExamFilter == null) uploadedChildMarks
+                        else uploadedChildMarks.filter { it.examType == parentExamFilter }
                     }
                     val filterLabel = parentExamFilter?.displayLabel ?: "All Tests, Mid & Final Exams"
+                    val isDark = LocalIsDarkTheme.current
 
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -969,62 +1022,199 @@ fun ParentPortalMainScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         item {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                item {
-                                    FilterChip(
-                                        selected = parentExamFilter == null,
-                                        onClick = { parentExamFilter = null },
-                                        label = { Text("All (${childExamMarks.size})") }
-                                    )
-                                }
-                                items(ExamType.values()) { t ->
-                                    val cnt = childExamMarks.count { it.examType == t }
-                                    FilterChip(
-                                        selected = parentExamFilter == t,
-                                        onClick = { parentExamFilter = t },
-                                        label = { Text("${t.shortLabel} ($cnt)") }
-                                    )
-                                }
+                            FilledTonalButton(
+                                onClick = {
+                                    viewModel.resetBoardResultLookup()
+                                    showBoardResultSearch = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_board_result_btn")
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("رول نمبر سرچ کر کے رزلٹ دیکھیں • Search Roll No.", fontWeight = FontWeight.Bold)
                             }
                         }
 
-                        item {
-                            StudentOverallPerformanceSummaryCard(
-                                student = activeChild,
-                                marks = filteredMarks,
-                                onPrintResultCard = {
-                                    ExamReportPdfGenerator.printStudentResultCard(
-                                        context = context,
-                                        student = activeChild,
-                                        marks = filteredMarks,
-                                        filterTitle = filterLabel,
-                                        settings = settings
-                                    )
-                                },
-                                onShareResultCard = {
-                                    ExamReportPdfGenerator.shareStudentResultCardPdf(
-                                        context = context,
-                                        student = activeChild,
-                                        marks = filteredMarks,
-                                        filterTitle = filterLabel,
-                                        settings = settings
-                                    )
-                                },
-                                printButtonTag = "parent_print_result_card_btn",
-                                shareButtonTag = "parent_share_result_card_btn"
-                            )
-                        }
-
-                        if (filteredMarks.isEmpty()) {
+                        if (uploadedChildMarks.isEmpty()) {
                             item {
-                                EmptyPlaceholderCard(
-                                    title = "No exam marks uploaded yet",
-                                    subtitle = "Once your child's Ustadh or Administration uploads Test, Mid, or Final Exam marks, they will appear here.",
-                                    icon = Icons.Default.Assessment
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = adaptiveWarningBg(isDark),
+                                    border = BorderStroke(1.dp, adaptiveWarningFg(isDark).copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("parent_result_pending_upload_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.HourglassEmpty,
+                                            contentDescription = null,
+                                            tint = adaptiveWarningFg(isDark),
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                        Text(
+                                            text = "رزلٹ ابھی اپلوڈ نہیں ہوا • Results Pending",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = adaptiveWarningFg(isDark)
+                                        )
+                                        Text(
+                                            text = "جب تک ایڈمن یا استاد ${activeChild.fullName} کے امتحانی نمبر اپلوڈ نہیں کرتے، رزلٹ پیرنٹس پورٹل میں ظاہر نہیں ہو گا۔ اپلوڈ ہونے کے بعد رول نمبر سرچ کر کے شامل کریں۔",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = adaptiveWarningFg(isDark),
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (!isChildResultClaimed) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("parent_result_claim_required_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.WorkspacePremium,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(38.dp)
+                                        )
+                                        Text(
+                                            text = "رزلٹ اپلوڈ ہو چکا ہے — رول نمبر سرچ کر کے شامل کریں",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                        )
+                                        Text(
+                                            text = "Admin / Ustadh has uploaded exam results. Please tap below and search student Roll No. (${activeChild.admissionNumber}) to view the official BISE result card and unlock it in your Parent Portal.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                        )
+                                        Button(
+                                            onClick = {
+                                                viewModel.resetBoardResultLookup()
+                                                showBoardResultSearch = true
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("claim_result_via_search_btn")
+                                        ) {
+                                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Search Roll No. & Add Result", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
                             }
                         } else {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = adaptiveSuccessBg(isDark),
+                                    border = BorderStroke(1.dp, adaptiveSuccessFg(isDark).copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Verified,
+                                            contentDescription = null,
+                                            tint = adaptiveSuccessFg(isDark),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Verified Result Added via Roll No. ${activeChild.admissionNumber} ✓",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = adaptiveSuccessFg(isDark)
+                                        )
+                                    }
+                                }
+                            }
+
+                            item {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    item {
+                                        FilterChip(
+                                            selected = parentExamFilter == null,
+                                            onClick = { parentExamFilter = null },
+                                            label = { Text("All (${uploadedChildMarks.size})") }
+                                        )
+                                    }
+                                    items(ExamType.values()) { t ->
+                                        val cnt = uploadedChildMarks.count { it.examType == t }
+                                        FilterChip(
+                                            selected = parentExamFilter == t,
+                                            onClick = { parentExamFilter = t },
+                                            label = { Text("${t.shortLabel} ($cnt)") }
+                                        )
+                                    }
+                                }
+                            }
+
+                            item {
+                                StudentOverallPerformanceSummaryCard(
+                                    student = activeChild,
+                                    marks = filteredMarks,
+                                    onPrintResultCard = {
+                                        ExamReportPdfGenerator.printStudentResultCard(
+                                            context = context,
+                                            student = activeChild,
+                                            marks = filteredMarks,
+                                            filterTitle = filterLabel,
+                                            settings = settings
+                                        )
+                                    },
+                                    onShareResultCard = {
+                                        ExamReportPdfGenerator.shareStudentResultCardPdf(
+                                            context = context,
+                                            student = activeChild,
+                                            marks = filteredMarks,
+                                            filterTitle = filterLabel,
+                                            settings = settings
+                                        )
+                                    },
+                                    printButtonTag = "parent_print_result_card_btn",
+                                    shareButtonTag = "parent_share_result_card_btn"
+                                )
+                            }
+
                             items(filteredMarks, key = { it.id }) { mark ->
+                                StudentExamMarkRowCard(mark = mark, onDelete = null)
+                            }
+                        }
+
+                        if (aiPracticeMarks.isNotEmpty()) {
+                            item {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "AI Quiz & Games Practice Scores (${aiPracticeMarks.size})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            items(aiPracticeMarks, key = { it.id }) { mark ->
                                 StudentExamMarkRowCard(mark = mark, onDelete = null)
                             }
                         }
@@ -1049,6 +1239,24 @@ fun ParentPortalMainScreen(
                 IslamicLibraryPortalScreen(
                     portalSubtitle = "Learn Quran, Madni Qaida, Namaz & Masnoon Duas Together",
                     showHeroHeader = false
+                )
+            }
+
+            7 -> {
+                AiIslamicQuizScreen(
+                    viewModel = viewModel,
+                    isAdminOrTeacher = false,
+                    preselectedStudentId = selectedChild?.id,
+                    allowedStudentsOverride = myChildren,
+                    onOpenExamPortal = { selectedSection = 4 }
+                )
+            }
+
+            8 -> {
+                IslamicGamesScreen(
+                    selectedChild = selectedChild,
+                    viewModel = viewModel,
+                    onOpenExamPortal = { selectedSection = 4 }
                 )
             }
         }

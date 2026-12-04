@@ -24,6 +24,15 @@ import com.example.ui.components.EmptyPlaceholderCard
 import com.example.ui.components.LivePulsingDot
 import com.example.ui.components.PremiumGradientHeroCard
 import com.example.ui.components.StatusBadge
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptivePurpleBg
+import com.example.ui.theme.adaptivePurpleFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import com.example.ui.theme.formatBilingualUrduText
 import java.util.Locale
 
@@ -141,16 +150,17 @@ fun AnnouncementsScreen(
                                         ),
                                         modifier = Modifier.weight(1f)
                                     )
+                                    val isDark = LocalIsDarkTheme.current
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         StatusBadge(
                                             ann.targetRole.uppercase(Locale.US),
-                                            Color(0xFFEDE9FE),
-                                            Color(0xFF5B21B6)
+                                            adaptivePurpleBg(isDark),
+                                            adaptivePurpleFg(isDark)
                                         )
                                         when (ann.priority.lowercase(Locale.US)) {
-                                            "urgent" -> StatusBadge("URGENT", Color(0xFFFEE2E2), Color(0xFF991B1B))
-                                            "high" -> StatusBadge("HIGH", Color(0xFFFEF3C7), Color(0xFF92400E))
-                                            else -> StatusBadge("NORMAL", Color(0xFFD1E7DD), Color(0xFF0F5132))
+                                            "urgent" -> StatusBadge("URGENT", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
+                                            "high" -> StatusBadge("HIGH", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                                            else -> StatusBadge("NORMAL", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
                                         }
                                     }
                                 }

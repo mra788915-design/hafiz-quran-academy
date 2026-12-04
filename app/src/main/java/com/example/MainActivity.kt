@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -31,12 +32,16 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.models.AppThemeMode
 import com.example.data.models.UserRole
 import com.example.ui.AcademyViewModel
 import com.example.ui.AppPortalState
 import com.example.ui.admin.*
 import com.example.ui.auth.*
 import com.example.ui.components.AcademyTopAppBar
+import com.example.ui.components.AppSettingsManager
+import com.example.ui.components.AppSettingsSheet
+import com.example.ui.components.BoardResultSearchScreen
 import com.example.ui.components.IslamicLibraryPortalScreen
 import com.example.ui.components.NotificationsCenterSheet
 import com.example.ui.components.OnlineClassesManagementView
@@ -44,16 +49,26 @@ import com.example.ui.parent.ParentPortalMainScreen
 import com.example.ui.teacher.TeacherPortalMainScreen
 import com.example.ui.theme.HafizQuranAcademyTheme
 import com.example.util.AcademyNotificationHelper
+import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
 
         setContent {
-            HafizQuranAcademyTheme {
+            val settingsManager = remember { AppSettingsManager.getInstance(this) }
+            val themeMode by settingsManager.themeMode.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = when (themeMode) {
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.DARK -> true
+                AppThemeMode.SYSTEM -> systemDark
+            }
+            HafizQuranAcademyTheme(darkTheme = darkTheme) {
                 AcademyAuthGatedRoot()
             }
         }
@@ -68,13 +83,43 @@ fun AcademyAuthGatedRoot() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
-
     val activeFirebaseUser = firebaseUser
+    var showPublicQuranBeforeLogin by remember { mutableStateOf(false) }
+    var showGateSettings by remember { mutableStateOf(false) }
+
     if (activeFirebaseUser == null) {
-        GoogleSignInGateScreen(
-            onAuthSuccess = { /* authStateFlow automatically emits authenticated user */ }
-        )
+        if (showPublicQuranBeforeLogin) {
+            BackHandler { showPublicQuranBeforeLogin = false }
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                IslamicLibraryPortalScreen(
+                    portalSubtitle = "آف لائن قرآن مجید، مدنی قاعدہ اور مسنون دعائیں (بغیر لاگ ان)",
+                    showHeroHeader = true,
+                    onBackClick = { showPublicQuranBeforeLogin = false },
+                    modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                )
+            }
+        } else {
+            GoogleSignInGateScreen(
+                onAuthSuccess = {},
+                onOpenOfflineQuran = { showPublicQuranBeforeLogin = true },
+                onOpenSettings = { showGateSettings = true }
+            )
+        }
+        if (showGateSettings) {
+            AppSettingsSheet(
+                onDismiss = { showGateSettings = false },
+                googleEmail = null,
+                activeAcademyId = null
+            )
+        }
     } else {
+        LaunchedEffect(activeFirebaseUser.uid) {
+            showPublicQuranBeforeLogin = false
+            showGateSettings = false
+        }
         val academyViewModel: AcademyViewModel = viewModel(
             key = activeFirebaseUser.uid,
             factory = AcademyViewModel.provideFactory(
@@ -105,12 +150,20 @@ fun AcademyApp(
     val lockedPortalRole by viewModel.lockedPortalRole.collectAsStateWithLifecycle()
     val isRestoringSession by viewModel.isRestoringCloudSession.collectAsStateWithLifecycle()
     val isCloudSyncActive by viewModel.isCloudSyncActive.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val isSyncingQueue by viewModel.isSyncingQueue.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val unreadNotificationsCount by viewModel.unreadNotificationsCount.collectAsStateWithLifecycle()
+    val activeAcademyId by viewModel.activeAcademyId.collectAsStateWithLifecycle()
+    val allStudentsForLookup by viewModel.students.collectAsState(initial = emptyList())
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
     var showNotificationsSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showPublicQuranOverlay by remember { mutableStateOf(false) }
+    var showHubBoardResult by remember { mutableStateOf(false) }
     var hasNotificationPermission by remember {
         mutableStateOf(AcademyNotificationHelper.hasPostNotificationPermission(context))
     }
@@ -143,7 +196,7 @@ fun AcademyApp(
 
     // Back navigation strictly isolated within current dedicated app
     BackHandler(
-        enabled = when (portalState) {
+        enabled = !showPublicQuranOverlay && !showHubBoardResult && when (portalState) {
             AppPortalState.ADMIN_APP -> adminActiveTab != 0
             AppPortalState.ADMIN_LOGIN,
             AppPortalState.TEACHER_LOGIN,
@@ -204,7 +257,9 @@ fun AcademyApp(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
-            if (portalState in listOf(AppPortalState.ADMIN_APP, AppPortalState.TEACHER_APP, AppPortalState.PARENT_APP)) {
+            if (!showPublicQuranOverlay && !showHubBoardResult &&
+                portalState in listOf(AppPortalState.ADMIN_APP, AppPortalState.TEACHER_APP, AppPortalState.PARENT_APP)
+            ) {
                 AcademyTopAppBar(
                     title = when (portalState) {
                         AppPortalState.ADMIN_APP -> "HQA Admin App • نظامت"
@@ -215,8 +270,13 @@ fun AcademyApp(
                     currentRole = currentUser.role,
                     userName = currentUser.name,
                     isCloudSyncActive = isCloudSyncActive,
+                    isOnline = isOnline,
+                    pendingSyncCount = pendingSyncCount,
+                    isSyncingQueue = isSyncingQueue,
                     unreadNotificationsCount = unreadNotificationsCount,
                     onNotificationsClick = { showNotificationsSheet = true },
+                    onSettingsClick = { showSettingsSheet = true },
+                    onSyncClick = { viewModel.triggerManualSync() },
                     onLogoutClick = {
                         showNotificationsSheet = false
                         adminActiveTab = 0
@@ -226,7 +286,9 @@ fun AcademyApp(
             }
         },
         bottomBar = {
-            if (portalState == AppPortalState.ADMIN_APP && currentUser.role == UserRole.ADMIN) {
+            if (!showPublicQuranOverlay && !showHubBoardResult &&
+                portalState == AppPortalState.ADMIN_APP && currentUser.role == UserRole.ADMIN
+            ) {
                 Surface(
                     tonalElevation = 3.dp,
                     shadowElevation = 6.dp,
@@ -304,7 +366,13 @@ fun AcademyApp(
                             onSelectPortal = { chosenState, lockToSinglePortal ->
                                 viewModel.openPortal(chosenState, lockToSinglePortal)
                             },
-                            onSwitchGoogleAccount = onSwitchGoogleAccount
+                            onSwitchGoogleAccount = onSwitchGoogleAccount,
+                            onOpenOfflineQuran = { showPublicQuranOverlay = true },
+                            onOpenBoardResultSearch = {
+                                viewModel.resetBoardResultLookup()
+                                showHubBoardResult = true
+                            },
+                            onOpenSettings = { showSettingsSheet = true }
                         )
                     }
 
@@ -315,7 +383,12 @@ fun AcademyApp(
                             onChangePortalModeWhenUnlocked = {
                                 viewModel.unlockPortalSelectionWhenLoggedOut()
                             },
-                            onSwitchGoogleAccount = onSwitchGoogleAccount
+                            onSwitchGoogleAccount = onSwitchGoogleAccount,
+                            onOpenBoardResultSearch = {
+                                viewModel.resetBoardResultLookup()
+                                showHubBoardResult = true
+                            },
+                            onOpenSettings = { showSettingsSheet = true }
                         )
                     }
 
@@ -326,7 +399,12 @@ fun AcademyApp(
                             onChangePortalModeWhenUnlocked = {
                                 viewModel.unlockPortalSelectionWhenLoggedOut()
                             },
-                            onSwitchGoogleAccount = onSwitchGoogleAccount
+                            onSwitchGoogleAccount = onSwitchGoogleAccount,
+                            onOpenBoardResultSearch = {
+                                viewModel.resetBoardResultLookup()
+                                showHubBoardResult = true
+                            },
+                            onOpenSettings = { showSettingsSheet = true }
                         )
                     }
 
@@ -337,13 +415,18 @@ fun AcademyApp(
                             onChangePortalModeWhenUnlocked = {
                                 viewModel.unlockPortalSelectionWhenLoggedOut()
                             },
-                            onSwitchGoogleAccount = onSwitchGoogleAccount
+                            onSwitchGoogleAccount = onSwitchGoogleAccount,
+                            onOpenBoardResultSearch = {
+                                viewModel.resetBoardResultLookup()
+                                showHubBoardResult = true
+                            },
+                            onOpenSettings = { showSettingsSheet = true }
                         )
                     }
 
                     AppPortalState.ADMIN_APP -> {
                         if (currentUser.isAuthenticated && currentUser.role == UserRole.ADMIN) {
-                            androidx.activity.compose.BackHandler(enabled = adminActiveTab != 0) {
+                            BackHandler(enabled = adminActiveTab != 0 && !showPublicQuranOverlay && !showHubBoardResult) {
                                 adminActiveTab = 0
                             }
                             AnimatedContent(
@@ -397,6 +480,32 @@ fun AcademyApp(
                     }
                 }
             }
+
+            if (showPublicQuranOverlay) {
+                BackHandler { showPublicQuranOverlay = false }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    IslamicLibraryPortalScreen(
+                        portalSubtitle = "آف لائن قرآن مجید، مدنی قاعدہ اور مسنون دعائیں",
+                        showHeroHeader = true,
+                        onBackClick = { showPublicQuranOverlay = false }
+                    )
+                }
+            } else if (showHubBoardResult) {
+                BackHandler { showHubBoardResult = false }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    BoardResultSearchScreen(
+                        viewModel = viewModel,
+                        onBackClick = { showHubBoardResult = false },
+                        suggestedStudents = if (currentUser.isAuthenticated) allStudentsForLookup else emptyList()
+                    )
+                }
+            }
         }
 
         if (showNotificationsSheet && currentUser.isAuthenticated) {
@@ -413,6 +522,18 @@ fun AcademyApp(
                 onMarkAllRead = { viewModel.markAllNotificationsRead() },
                 onDismiss = { showNotificationsSheet = false },
                 onTestNotificationClick = { viewModel.sendTestMobileNotification() }
+            )
+        }
+
+        if (showSettingsSheet) {
+            AppSettingsSheet(
+                onDismiss = { showSettingsSheet = false },
+                googleEmail = viewModel.firebaseEmail,
+                activeAcademyId = activeAcademyId,
+                onSwitchGoogleAccount = {
+                    showSettingsSheet = false
+                    onSwitchGoogleAccount()
+                }
             )
         }
     }

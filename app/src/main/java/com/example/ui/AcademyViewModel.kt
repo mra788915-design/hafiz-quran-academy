@@ -10,16 +10,25 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.local.AcademyDatabase
 import com.example.data.models.*
+import com.example.data.remote.AiIslamicQuizRepository
+import com.example.data.remote.AiQuizUiState
 import com.example.data.remote.CloudUserProfile
+import com.example.data.remote.FirestoreCloudMappers
 import com.example.data.remote.FirestoreCloudRepository
 import com.example.data.repository.AcademyRepository
 import com.example.ui.auth.AppEditionConfig
+import com.example.ui.components.AppSettingsManager
+import com.example.util.AcademyNetworkMonitor
 import com.example.util.AcademyNotificationHelper
-import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -68,7 +77,9 @@ class AcademyViewModel(
     private val localDb: AcademyDatabase,
     private val prefs: SharedPreferences,
     val firebaseUid: String,
-    val firebaseEmail: String?
+    val firebaseEmail: String?,
+    private val networkMonitor: AcademyNetworkMonitor = AcademyNetworkMonitor(appContext),
+    private val aiQuizRepository: AiIslamicQuizRepository = AiIslamicQuizRepository(localDb.cachedAiQuizDao())
 ) : ViewModel() {
 
     private var syncJob: Job? = null
@@ -117,6 +128,41 @@ class AcademyViewModel(
     val allUserAccounts: Flow<List<UserAccount>> = repository.allUsers
     val onlineClasses: Flow<List<OnlineClassSession>> = repository.allOnlineClasses
     val holidays: Flow<List<AcademyHoliday>> = repository.allHolidays
+    val aiQuizAttempts: Flow<List<AiQuizAttempt>> = repository.allAiQuizAttempts
+
+    val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
+    val pendingSyncCount: StateFlow<Int> = repository.pendingSyncCount
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    private val _isSyncingQueue = MutableStateFlow(false)
+    val isSyncingQueue: StateFlow<Boolean> = _isSyncingQueue.asStateFlow()
+
+    private val _aiQuizUiState = MutableStateFlow<AiQuizUiState>(AiQuizUiState.Idle)
+    val aiQuizUiState: StateFlow<AiQuizUiState> = _aiQuizUiState.asStateFlow()
+
+    private val _lastSubmittedAiResult = MutableStateFlow<AiQuizAttempt?>(null)
+    val lastSubmittedAiResult: StateFlow<AiQuizAttempt?> = _lastSubmittedAiResult.asStateFlow()
+
+    private val settingsManager: AppSettingsManager = AppSettingsManager.getInstance(appContext)
+    val academySettings: StateFlow<AcademySettings> = repository.settingsFlow
+    val claimedParentRollNumbers: StateFlow<Set<String>> = settingsManager.claimedRollNumbers
+
+    private val _activeAcademyId = MutableStateFlow(
+        prefs.getString("active_academy_id_$firebaseUid", FirestoreCloudMappers.ACADEMY_ID)
+            ?: FirestoreCloudMappers.ACADEMY_ID
+    )
+    val activeAcademyId: StateFlow<String> = _activeAcademyId.asStateFlow()
+
+    sealed interface BoardResultLookupState {
+        data object Idle : BoardResultLookupState
+        data object Loading : BoardResultLookupState
+        data class Found(val summary: BoardResultSummary) : BoardResultLookupState
+        data class NotFound(val rollNumber: String) : BoardResultLookupState
+        data class Error(val message: String) : BoardResultLookupState
+    }
+
+    private val _boardResultLookupState = MutableStateFlow<BoardResultLookupState>(BoardResultLookupState.Idle)
+    val boardResultLookupState: StateFlow<BoardResultLookupState> = _boardResultLookupState.asStateFlow()
 
     private val readPrefsKey = "read_notification_ids_$firebaseUid"
     private val seenPrefsKey = "seen_notification_ids_$firebaseUid"
@@ -248,25 +294,45 @@ class AcademyViewModel(
 
         viewModelScope.launch {
             try {
-                repository.seedDefaultSchedulesIfEmpty()
-                val restoredProfile = cloudRepository.restoreCloudSession(firebaseUid)
+                val cachedProfile = loadCachedProfile()
+                val restoredProfile = runCatching {
+                    withTimeout(8_000L) {
+                        cloudRepository.restoreCloudSession(firebaseUid)
+                    }
+                }.getOrNull() ?: cachedProfile
                 if (restoredProfile != null && (editionRole == null || restoredProfile.role == editionRole)) {
                     val savedUsername = prefs.getString("active_username", restoredProfile.role.name.lowercase(Locale.US)) ?: ""
-                    activateCloudPortalSession(
+                    activateLocalOrCloudSession(
                         profile = restoredProfile,
                         username = savedUsername,
-                        lockDevice = editionRole != null
+                        lockDevice = editionRole != null,
+                        startCloudSync = true
                     )
                 } else {
-                    if (savedLockedRole != null) {
-                        _portalState.value = loginStateForRole(savedLockedRole)
+                    _portalState.value = if (savedLockedRole != null) {
+                        loginStateForRole(savedLockedRole)
                     } else {
-                        _portalState.value = AppPortalState.HUB
+                        AppPortalState.HUB
                     }
                 }
             } finally {
                 _isRestoringCloudSession.value = false
             }
+        }
+
+        // Resume realtime sync & flush any queued updates when online
+        viewModelScope.launch {
+            combine(isOnline, _currentUser) { online, user -> online to user }
+                .collect { (online, user) ->
+                    if (online && user.isAuthenticated) {
+                        if (syncJob == null || syncJob?.isActive != true) {
+                            loadCachedProfile()?.let { startRealtimeSync(it) }
+                        }
+                        triggerManualSync(silentIfEmpty = true)
+                    } else if (!online) {
+                        _isCloudSyncActive.value = false
+                    }
+                }
         }
 
         // Watch newly arriving remote notifications for live Android tray + in-app alert banners
@@ -306,8 +372,8 @@ class AcademyViewModel(
             ) { userGroup, academicGroup, scheduleGroup ->
                 Triple(userGroup, academicGroup, scheduleGroup)
             }.collectLatest { (userGroup, academicGroup, scheduleGroup) ->
-                val (user, syncActive, studList) = userGroup
-                if (!syncActive || !user.isAuthenticated || user.role != UserRole.PARENT) return@collectLatest
+                val (user, _, studList) = userGroup
+                if (!user.isAuthenticated || user.role != UserRole.PARENT) return@collectLatest
 
                 val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
                 val todayCal = Calendar.getInstance()
@@ -513,18 +579,45 @@ class AcademyViewModel(
         _portalState.value = state
     }
 
-    private fun activateCloudPortalSession(
+    private suspend fun activateCloudPortalSession(
         profile: CloudUserProfile,
         username: String,
         lockDevice: Boolean
     ) {
+        activateLocalOrCloudSession(
+            profile = profile,
+            username = username,
+            lockDevice = lockDevice,
+            startCloudSync = firebaseUid != "offline_local" && networkMonitor.refreshNow()
+        )
+    }
+
+    private suspend fun activateLocalOrCloudSession(
+        profile: CloudUserProfile,
+        username: String,
+        lockDevice: Boolean,
+        startCloudSync: Boolean
+    ) {
         if (lockDevice) {
             lockDeviceToPortal(profile.role)
         }
+        val targetAcademyId = profile.academyId.ifBlank { FirestoreCloudMappers.ACADEMY_ID }
+        val lastAcademyId = prefs.getString("active_academy_id_$firebaseUid", null)
+        if (lastAcademyId != targetAcademyId) {
+            repository.clearAllLocalDataForAcademySwitch()
+        }
+        if (targetAcademyId == FirestoreCloudMappers.ACADEMY_ID) {
+            repository.seedDefaultSchedulesIfEmpty()
+        }
+        settingsManager.setActiveTenantForClaims(firebaseUid, targetAcademyId)
+        prefs.edit().putString("active_academy_id_$firebaseUid", targetAcademyId).apply()
+        _activeAcademyId.value = targetAcademyId
+
         sessionActivatedAtMillis = System.currentTimeMillis()
         repository.activeCloudUid = firebaseUid
         repository.activePortalRole = profile.role
         repository.activeActorName = profile.displayName
+        saveCachedProfile(profile)
         _currentUser.value = UserSession(
             userId = profile.userId,
             role = profile.role,
@@ -544,8 +637,14 @@ class AcademyViewModel(
             .putStringSet("bg_sync_class_ids_$firebaseUid", profile.assignedClassIds.toSet())
             .putStringSet("bg_sync_student_ids_$firebaseUid", profile.linkedStudentIds.toSet())
             .apply()
-        AcademyNotificationHelper.scheduleBackgroundNotificationSync(appContext)
-        startRealtimeSync(profile)
+        if (firebaseUid != "offline_local") {
+            AcademyNotificationHelper.scheduleBackgroundNotificationSync(appContext)
+        }
+        if (startCloudSync && firebaseUid != "offline_local") {
+            startRealtimeSync(profile)
+        } else {
+            _isCloudSyncActive.value = false
+        }
     }
 
     private fun startRealtimeSync(profile: CloudUserProfile) {
@@ -558,7 +657,7 @@ class AcademyViewModel(
                     profile = profile,
                     localDb = localDb,
                     onSessionRevoked = {
-                        if (!isRotatingOwnAdminTicket) {
+                        if (!isRotatingOwnAdminTicket && networkMonitor.refreshNow()) {
                             viewModelScope.launch {
                                 _snackbarMessage.emit("Login session updated or suspended by Admin. Please sign in again.")
                                 logout()
@@ -566,6 +665,7 @@ class AcademyViewModel(
                         }
                     },
                     onProfileUpdated = { updatedProfile ->
+                        saveCachedProfile(updatedProfile)
                         val classesChanged = updatedProfile.assignedClassIds != _currentUser.value.assignedClassIds
                         val studentsChanged = updatedProfile.linkedStudentIds != _currentUser.value.linkedStudentIds
                         prefs.edit()
@@ -583,6 +683,9 @@ class AcademyViewModel(
                         if (classesChanged || studentsChanged) {
                             startRealtimeSync(updatedProfile)
                         }
+                    },
+                    onAcademySettingsUpdated = { newSettings ->
+                        repository.updateSettingsLocal(newSettings)
                     }
                 )
             } catch (e: CancellationException) {
@@ -594,10 +697,8 @@ class AcademyViewModel(
     }
 
     /**
-     * Direct Single-App Cloud Login:
-     * Verifies Admin-issued username & password against Firebase `/auth_tickets`, automatically detects
-     * whether the user is ADMIN, TEACHER, or PARENT (or enforces `requiredRole` if phone is already locked),
-     * locks this phone strictly into ONLY that 1 single app, and starts live real-time Cloud Sync.
+     * Direct Single-App Live Cloud Login:
+     * Verifies Admin-issued username & password strictly against Firebase `/auth_tickets`.
      */
     fun authenticateDirectSingleApp(
         usernameInput: String,
@@ -613,6 +714,11 @@ class AcademyViewModel(
         }
 
         viewModelScope.launch {
+            if (!networkMonitor.refreshNow()) {
+                onResult(false, "Internet connection is required to sign in to Hafiz Quran Academy.")
+                return@launch
+            }
+
             val result = cloudRepository.authenticateAndClaimSession(
                 uid = firebaseUid,
                 email = firebaseEmail,
@@ -621,12 +727,14 @@ class AcademyViewModel(
                 requiredRole = enforcedRole
             )
             result.onSuccess { profile ->
-                prefs.edit().putString("active_username", usernameInput.trim()).apply()
+                val cleanUser = usernameInput.trim()
+                prefs.edit().putString("active_username", cleanUser).apply()
                 activateCloudPortalSession(
                     profile = profile,
-                    username = usernameInput.trim(),
+                    username = cleanUser,
                     lockDevice = lockDeviceToRole
                 )
+                triggerManualSync(silentIfEmpty = true)
                 val appLabel = when (profile.role) {
                     UserRole.ADMIN -> "HQA Admin App"
                     UserRole.TEACHER -> "HQA Teacher App"
@@ -662,8 +770,10 @@ class AcademyViewModel(
         val previousRole = _currentUser.value.role
         repository.activePortalRole = UserRole.ADMIN
         repository.activeActorName = "Academy Administration"
+        clearCachedProfile()
         prefs.edit()
             .remove("active_username")
+            .remove("active_academy_id_$firebaseUid")
             .remove("bg_sync_role_$firebaseUid")
             .remove("bg_sync_display_name_$firebaseUid")
             .remove("bg_sync_teacher_id_$firebaseUid")
@@ -684,10 +794,243 @@ class AcademyViewModel(
             lockDeviceToPortal(null)
             _portalState.value = AppPortalState.HUB
         }
+        _activeAcademyId.value = FirestoreCloudMappers.ACADEMY_ID
+        settingsManager.setActiveTenantForClaims(firebaseUid, FirestoreCloudMappers.ACADEMY_ID)
         viewModelScope.launch {
-            cloudRepository.clearCloudSession(firebaseUid)
+            runCatching { repository.clearAllLocalDataForAcademySwitch() }
+            if (networkMonitor.refreshNow()) {
+                runCatching { cloudRepository.clearCloudSession(firebaseUid) }
+            }
             _snackbarMessage.emit("Logged out safely.")
         }
+    }
+
+    fun triggerManualSync(silentIfEmpty: Boolean = false) {
+        if (!networkMonitor.refreshNow()) {
+            if (!silentIfEmpty) {
+                viewModelScope.launch {
+                    _snackbarMessage.emit("Internet connection required for live cloud sync.")
+                }
+            }
+            return
+        }
+        if (_isSyncingQueue.value) return
+        viewModelScope.launch {
+            _isSyncingQueue.value = true
+            try {
+                val synced = repository.flushPendingSyncQueue()
+                if (synced > 0) {
+                    _snackbarMessage.emit("Synced $synced offline change(s) to Live Cloud!")
+                } else if (!silentIfEmpty) {
+                    _snackbarMessage.emit("All Academy records are synced with Live Cloud.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!silentIfEmpty) {
+                    _snackbarMessage.emit("Sync paused: ${e.localizedMessage ?: "Will retry when online"}")
+                }
+            } finally {
+                _isSyncingQueue.value = false
+            }
+        }
+    }
+
+    // --- AI Islamic Quizzes (Firebase AI Logic + Offline Cache + Auto Portal Marks) ---
+    fun generateAiQuiz(
+        topic: AiQuizTopic,
+        difficulty: AiQuizDifficulty,
+        questionCount: Int
+    ) {
+        viewModelScope.launch {
+            _lastSubmittedAiResult.value = null
+            _aiQuizUiState.value = AiQuizUiState.Loading
+            val onlineNow = networkMonitor.refreshNow()
+            val res = aiQuizRepository.generateQuiz(
+                topic = topic,
+                difficulty = difficulty,
+                questionCount = questionCount,
+                isOnline = onlineNow
+            )
+            res.onSuccess { quiz ->
+                _aiQuizUiState.value = AiQuizUiState.Ready(quiz)
+            }.onFailure { err ->
+                _aiQuizUiState.value = AiQuizUiState.Error(
+                    err.localizedMessage ?: "Failed to generate AI Islamic quiz."
+                )
+            }
+        }
+    }
+
+    fun submitAiQuizResult(
+        studentId: String?,
+        topic: AiQuizTopic,
+        difficulty: AiQuizDifficulty,
+        quizTitle: String,
+        totalQuestions: Int,
+        correctAnswers: Int,
+        isGeneratedByAi: Boolean,
+        onComplete: (AiQuizAttempt) -> Unit = {}
+    ) {
+        val user = _currentUser.value
+        viewModelScope.launch {
+            repository.submitAiQuizAndUploadMarks(
+                studentId = studentId,
+                topic = topic,
+                difficulty = difficulty,
+                quizTitle = quizTitle,
+                totalQuestions = totalQuestions,
+                correctAnswers = correctAnswers,
+                isGeneratedByAi = isGeneratedByAi,
+                submittedByRole = user.role,
+                submittedByName = user.name.ifBlank { user.role.name }
+            ).onSuccess { attempt ->
+                _lastSubmittedAiResult.value = attempt
+                val msg = if (attempt.examId != "none") {
+                    "MashaAllah! Marks (${attempt.obtainedMarks.toInt()}/${attempt.totalMarks.toInt()} • ${attempt.grade}) auto-uploaded to Portals!"
+                } else {
+                    "Practice Quiz Completed: $correctAnswers/$totalQuestions (${attempt.grade})"
+                }
+                _snackbarMessage.emit(msg)
+                onComplete(attempt)
+            }.onFailure { err ->
+                _snackbarMessage.emit("Failed to save quiz score: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    fun resetAiQuizState() {
+        _aiQuizUiState.value = AiQuizUiState.Idle
+        _lastSubmittedAiResult.value = null
+    }
+
+    fun saveAcademySettings(
+        updated: AcademySettings,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || user.role != UserRole.ADMIN) {
+            onResult(false, "Only Academy Admin can update Academy & Payment settings.")
+            return
+        }
+        viewModelScope.launch {
+            repository.saveAcademySettings(updated)
+                .onSuccess { saved ->
+                    _snackbarMessage.emit("Saved settings for ${saved.academyName} (${saved.easyPaisaNumber})")
+                    onResult(true, null)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Failed to save Academy & Payment settings."
+                    _snackbarMessage.emit(msg)
+                    onResult(false, msg)
+                }
+        }
+    }
+
+    fun claimRollNumberForParentPortal(rollNumber: String) {
+        val cleanRoll = rollNumber.trim().uppercase(Locale.US)
+        if (cleanRoll.isBlank()) return
+        settingsManager.claimRollNumber(cleanRoll)
+        viewModelScope.launch {
+            _snackbarMessage.emit("رزلٹ پیرنٹس پورٹل میں شامل ہو گیا ✓ ($cleanRoll)")
+        }
+    }
+
+    fun lookupBoardResult(rollNumber: String) {
+        val cleanRoll = rollNumber.trim().uppercase(Locale.US)
+        if (cleanRoll.isBlank()) {
+            _boardResultLookupState.value = BoardResultLookupState.Error("براہِ کرم طالب علم کا رول نمبر درج کریں۔")
+            return
+        }
+        viewModelScope.launch {
+            _boardResultLookupState.value = BoardResultLookupState.Loading
+            val user = _currentUser.value
+            val strictSingle = user.isAuthenticated
+            val preferred = if (strictSingle) {
+                listOf(_activeAcademyId.value.ifBlank { FirestoreCloudMappers.ACADEMY_ID })
+            } else {
+                listOfNotNull(
+                    _activeAcademyId.value.takeIf { it.isNotBlank() },
+                    cloudRepository.currentAcademyId.takeIf { it.isNotBlank() },
+                    "acad_$firebaseUid",
+                    FirestoreCloudMappers.ACADEMY_ID
+                ).distinct()
+            }
+            val res = repository.lookupBoardResultByRollNo(cleanRoll, preferred, strictSingleAcademy = strictSingle)
+            res.onSuccess { summary ->
+                if (summary != null) {
+                    if (user.isAuthenticated && user.role == UserRole.PARENT) {
+                        settingsManager.claimRollNumber(summary.rollNumber)
+                        _snackbarMessage.emit("رزلٹ پیرنٹس پورٹل میں شامل ہو گیا ✓ (${summary.rollNumber})")
+                    }
+                    _boardResultLookupState.value = BoardResultLookupState.Found(summary)
+                } else {
+                    _boardResultLookupState.value = BoardResultLookupState.NotFound(cleanRoll)
+                }
+            }.onFailure { err ->
+                _boardResultLookupState.value = BoardResultLookupState.Error(
+                    err.localizedMessage ?: "رزلٹ تلاش کرنے میں مسئلہ پیش آیا۔"
+                )
+            }
+        }
+    }
+
+    fun resetBoardResultLookup() {
+        _boardResultLookupState.value = BoardResultLookupState.Idle
+    }
+
+    private fun parseCsvIds(raw: String): List<String> =
+        raw.split(",").map { it.trim() }.filter { it.isNotBlank() }.distinct()
+
+    private fun saveCachedProfile(profile: CloudUserProfile) {
+        val json = JSONObject().apply {
+            put("userId", profile.userId)
+            put("displayName", profile.displayName)
+            put("role", profile.role.name)
+            put("ticketHash", profile.ticketHash)
+            put("academyId", profile.academyId)
+            put("teacherId", profile.teacherId)
+            put("assignedClassIds", JSONArray(profile.assignedClassIds))
+            put("linkedStudentIds", JSONArray(profile.linkedStudentIds))
+        }
+        prefs.edit().putString("cached_cloud_profile_$firebaseUid", json.toString()).apply()
+    }
+
+    private fun loadCachedProfile(): CloudUserProfile? {
+        val raw = prefs.getString("cached_cloud_profile_$firebaseUid", null) ?: return null
+        return runCatching {
+            val json = JSONObject(raw)
+            val role = runCatching { UserRole.valueOf(json.optString("role", "PARENT")) }
+                .getOrDefault(UserRole.PARENT)
+            val classIds = mutableListOf<String>()
+            val cArr = json.optJSONArray("assignedClassIds")
+            if (cArr != null) {
+                for (i in 0 until cArr.length()) {
+                    cArr.optString(i).takeIf { it.isNotBlank() }?.let { classIds.add(it) }
+                }
+            }
+            val studIds = mutableListOf<String>()
+            val sArr = json.optJSONArray("linkedStudentIds")
+            if (sArr != null) {
+                for (i in 0 until sArr.length()) {
+                    sArr.optString(i).takeIf { it.isNotBlank() }?.let { studIds.add(it) }
+                }
+            }
+            CloudUserProfile(
+                userId = json.optString("userId", firebaseUid),
+                displayName = json.optString("displayName", role.name),
+                role = role,
+                ticketHash = json.optString("ticketHash", ""),
+                academyId = json.optString("academyId", FirestoreCloudMappers.ACADEMY_ID),
+                teacherId = json.optString("teacherId", ""),
+                assignedClassIds = classIds,
+                linkedStudentIds = studIds
+            )
+        }.getOrNull()
+    }
+
+    private fun clearCachedProfile() {
+        prefs.edit().remove("cached_cloud_profile_$firebaseUid").apply()
     }
 
     fun sendTestMobileNotification() {
@@ -790,17 +1133,18 @@ class AcademyViewModel(
                 )
                 res.onSuccess { savedAcc ->
                     if (role == UserRole.ADMIN) {
-                        val newHash = com.example.data.remote.FirestoreCloudMappers.computeTicketHash(
-                            savedAcc.username,
-                            savedAcc.password
-                        )
+                        val acadId = cloudRepository.currentAcademyId.ifBlank { FirestoreCloudMappers.ACADEMY_ID }
+                        val restored = runCatching { cloudRepository.restoreCloudSession(firebaseUid) }.getOrNull()
+                        val newHash = restored?.ticketHash?.takeIf { it.isNotBlank() }
+                            ?: FirestoreCloudMappers.computeTicketHash(savedAcc.username, savedAcc.password)
                         prefs.edit().putString("active_username", savedAcc.username).apply()
                         activateCloudPortalSession(
                             profile = CloudUserProfile(
                                 userId = firebaseUid,
                                 displayName = savedAcc.name,
                                 role = UserRole.ADMIN,
-                                ticketHash = newHash
+                                ticketHash = newHash,
+                                academyId = restored?.academyId ?: acadId
                             ),
                             username = savedAcc.username,
                             lockDevice = true
@@ -832,14 +1176,17 @@ class AcademyViewModel(
             try {
                 val res = repository.changeAdminOwnCredentials(newUsername, newPassword, displayName)
                 res.onSuccess { (account, cloudProfile) ->
+                    val acadId = cloudRepository.currentAcademyId.ifBlank { FirestoreCloudMappers.ACADEMY_ID }
                     val effectiveProfile = cloudProfile ?: CloudUserProfile(
                         userId = firebaseUid,
                         displayName = account.name,
                         role = UserRole.ADMIN,
-                        ticketHash = com.example.data.remote.FirestoreCloudMappers.computeTicketHash(
+                        ticketHash = FirestoreCloudMappers.computeScopedTicketHash(
+                            acadId,
                             account.username,
                             account.password
-                        )
+                        ),
+                        academyId = acadId
                     )
                     prefs.edit().putString("active_username", account.username).apply()
                     activateCloudPortalSession(
@@ -864,6 +1211,11 @@ class AcademyViewModel(
         onResult: (Boolean, String?) -> Unit
     ) {
         viewModelScope.launch {
+            if (!networkMonitor.refreshNow()) {
+                onResult(false, "Internet connection is required to reset Admin credentials.")
+                return@launch
+            }
+
             val result = cloudRepository.recoverOrResetAdminCredentials(
                 uid = firebaseUid,
                 email = firebaseEmail,
@@ -1975,6 +2327,7 @@ class AcademyViewModel(
 
     override fun onCleared() {
         syncJob?.cancel()
+        networkMonitor.unregister()
         super.onCleared()
     }
 
@@ -1985,13 +2338,14 @@ class AcademyViewModel(
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY])
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val firestore = FirebaseFirestore.getInstance(databaseId)
+                val netMonitor = AcademyNetworkMonitor(app.applicationContext)
+                val firestore = FirestoreCloudRepository.getConfiguredFirestore(app.applicationContext)
                 val cloudRepo = FirestoreCloudRepository(firestore)
                 val localDb = AcademyDatabase.getDatabase(app)
-                val repository = AcademyRepository(localDb, cloudRepo).apply {
+                val repository = AcademyRepository(localDb, cloudRepo, netMonitor).apply {
                     activeCloudUid = firebaseUid
                 }
+                val aiRepo = AiIslamicQuizRepository(localDb.cachedAiQuizDao())
                 val prefs = app.getSharedPreferences("hqa_single_portal_lock", Context.MODE_PRIVATE)
                 AcademyViewModel(
                     appContext = app.applicationContext,
@@ -2000,7 +2354,9 @@ class AcademyViewModel(
                     localDb = localDb,
                     prefs = prefs,
                     firebaseUid = firebaseUid,
-                    firebaseEmail = firebaseEmail
+                    firebaseEmail = firebaseEmail,
+                    networkMonitor = netMonitor,
+                    aiQuizRepository = aiRepo
                 )
             }
         }

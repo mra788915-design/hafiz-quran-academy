@@ -68,3 +68,77 @@ val FeePaid = Color(0xFF16A34A)
 val FeePending = Color(0xFFEAB308)
 val FeeOverdue = Color(0xFFE11D48)
 val FeePartial = Color(0xFF7C3AED)
+
+// Dark/Light Semantic Helpers (used with LocalIsDarkTheme)
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveSuccessBg(isDark: Boolean): Color =
+    if (isDark) Color(0xFF064E3B) else Color(0xFFD1FAE5)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveSuccessFg(isDark: Boolean): Color =
+    if (isDark) Color(0xFF6EE7B7) else Color(0xFF065F46)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveErrorBg(isDark: Boolean): Color =
+    if (isDark) Color(0xFF4C1118) else Color(0xFFFEE2E2)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveErrorFg(isDark: Boolean): Color =
+    if (isDark) Color(0xFFFCA5A5) else Color(0xFF991B1B)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveWarningBg(isDark: Boolean): Color =
+    if (isDark) Color(0xFF4A3006) else Color(0xFFFEF3C7)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveWarningFg(isDark: Boolean): Color =
+    if (isDark) Color(0xFFFCD34D) else Color(0xFF92400E)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveInfoBg(isDark: Boolean): Color =
+    if (isDark) Color(0xFF0F2F57) else Color(0xFFDBEAFE)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveInfoFg(isDark: Boolean): Color =
+    if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptivePurpleBg(isDark: Boolean): Color =
+    if (isDark) Color(0xFF331B61) else Color(0xFFEDE9FE)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptivePurpleFg(isDark: Boolean): Color =
+    if (isDark) Color(0xFFD8B4FE) else Color(0xFF5B21B6)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveOrangeBg(isDark: Boolean): Color =
+    if (isDark) Color(0xFF4A250C) else Color(0xFFFFEDD5)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveOrangeFg(isDark: Boolean): Color =
+    if (isDark) Color(0xFFFDBA74) else Color(0xFF9A3412)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveNeutralChipBg(isDark: Boolean): Color =
+    if (isDark) Color(0xFF1F2B25) else Color(0xFFE5E7EB)
+
+@androidx.compose.runtime.Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun adaptiveNeutralChipFg(isDark: Boolean): Color =
+    if (isDark) Color(0xFFD1D5DB) else Color(0xFF374151)
+
+fun adaptiveAccentInk(isDark: Boolean, lightColor: Color, darkColor: Color): Color =
+    if (isDark) darkColor else lightColor

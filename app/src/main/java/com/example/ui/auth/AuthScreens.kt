@@ -49,6 +49,18 @@ import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldRich
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.JameelNooriNastaleeqFontFamily
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveAccentInk
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveInfoBg
+import com.example.ui.theme.adaptiveInfoFg
+import com.example.ui.theme.adaptivePurpleBg
+import com.example.ui.theme.adaptivePurpleFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import com.example.ui.theme.formatBilingualUrduText
 
 @Composable
@@ -56,8 +68,12 @@ fun PortalSelectionHubScreen(
     viewModel: AcademyViewModel,
     onSelectPortal: (AppPortalState, Boolean) -> Unit,
     onSwitchGoogleAccount: () -> Unit,
+    onOpenOfflineQuran: () -> Unit = {},
+    onOpenBoardResultSearch: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -72,78 +88,199 @@ fun PortalSelectionHubScreen(
             modifier = Modifier.widthIn(max = 560.dp),
             cornerRadius = 26.dp
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.16f),
-                    border = BorderStroke(1.5.dp, GoldChampagne.copy(alpha = 0.65f)),
-                    modifier = Modifier.size(66.dp)
+            Box(modifier = Modifier.fillMaxWidth()) {
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .minimumInteractiveComponentSize()
+                        .testTag("hub_settings_btn")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                            contentDescription = "Hafiz Quran Academy",
-                            tint = Color.White,
-                            modifier = Modifier.size(32.dp)
-                        )
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "App Settings & Theme",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Text(
-                    text = "حفظ قرآن اکیڈمی",
-                    style = MaterialTheme.typography.headlineLarge.copy(
-                        fontFamily = JameelNooriNastaleeqFontFamily,
-                        fontSize = 31.sp,
-                        lineHeight = 46.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                )
-                Text(
-                    text = "Hafiz Quran Academy • Select Your Portal",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        color = GoldChampagne
-                    ),
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Admin, Teacher aur Parent portals apas mein Live Cloud ke zariye connected hain.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.85f),
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Surface(
-                    color = Color.White.copy(alpha = 0.15f),
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.16f),
+                        border = BorderStroke(1.5.dp, GoldChampagne.copy(alpha = 0.65f)),
+                        modifier = Modifier.size(66.dp)
                     ) {
-                        LivePulsingDot(color = Color(0xFF34D399), size = 7.dp)
-                        Text(
-                            text = "Cloud Active: ${viewModel.firebaseEmail ?: "Google Connected"}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                contentDescription = "Hafiz Quran Academy",
+                                tint = Color.White,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "حفظ قرآن اکیڈمی",
+                        style = MaterialTheme.typography.headlineLarge.copy(
+                            fontFamily = JameelNooriNastaleeqFontFamily,
+                            fontSize = 31.sp,
+                            lineHeight = 46.sp,
+                            fontWeight = FontWeight.Bold,
                             color = Color.White
+                        )
+                    )
+                    Text(
+                        text = "Hafiz Quran Academy • Select Your Portal",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = GoldChampagne
+                        ),
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Admin, Teacher aur Parent portals apni alag mehfooz Academy Cloud mein live synced hain.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Surface(
+                        color = Color.White.copy(alpha = 0.15f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LivePulsingDot(
+                                color = Color(0xFF34D399),
+                                size = 7.dp
+                            )
+                            Text(
+                                text = "Isolated Cloud: ${viewModel.firebaseEmail ?: "Google Connected"}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Quick Public Access Row: Offline Quran Tilawat & Online Board Result Lookup
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(onClick = onOpenOfflineQuran)
+                    .testTag("quran_public_reader_btn"),
+                shape = RoundedCornerShape(18.dp),
+                color = adaptiveSuccessBg(isDark).copy(alpha = if (isDark) 0.55f else 0.72f),
+                border = BorderStroke(1.dp, adaptiveSuccessFg(isDark).copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                        contentDescription = null,
+                        tint = adaptiveSuccessFg(isDark),
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "قرآنِ پاک تلاوت",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = JameelNooriNastaleeqFontFamily,
+                                fontSize = 17.sp,
+                                lineHeight = 25.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = adaptiveSuccessFg(isDark)
+                        )
+                        Text(
+                            text = "Offline / No Login",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = adaptiveSuccessFg(isDark).copy(alpha = 0.85f)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(onClick = onOpenBoardResultSearch)
+                    .testTag("hub_board_result_btn"),
+                shape = RoundedCornerShape(18.dp),
+                color = adaptiveInfoBg(isDark).copy(alpha = if (isDark) 0.55f else 0.72f),
+                border = BorderStroke(1.dp, adaptiveInfoFg(isDark).copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.WorkspacePremium,
+                        contentDescription = null,
+                        tint = adaptiveInfoFg(isDark),
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "آن لائن رزلٹ کارڈ",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = JameelNooriNastaleeqFontFamily,
+                                fontSize = 17.sp,
+                                lineHeight = 25.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = adaptiveInfoFg(isDark)
+                        )
+                        Text(
+                            text = "Roll No. Board Search",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = adaptiveInfoFg(isDark).copy(alpha = 0.85f)
                         )
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         StaggeredAnimatedReveal(index = 0) {
             PortalChoiceCard(
@@ -152,9 +289,9 @@ fun PortalSelectionHubScreen(
                 description = "Admissions, teachers, classes, online sessions, exams & result cards, fee challans, Sanad certificates & logins.",
                 icon = Icons.Default.AdminPanelSettings,
                 badge = "ADMIN",
-                accentColor = Color(0xFF0A5C3E),
-                badgeColor = Color(0xFFD1FAE5),
-                badgeTextColor = Color(0xFF064E3B),
+                accentColor = adaptiveAccentInk(isDark, Color(0xFF0A5C3E), Color(0xFF6EE7B7)),
+                badgeColor = adaptiveSuccessBg(isDark),
+                badgeTextColor = adaptiveSuccessFg(isDark),
                 onClick = { onSelectPortal(AppPortalState.ADMIN_LOGIN, false) },
                 testTag = "hub_card_admin"
             )
@@ -169,9 +306,9 @@ fun PortalSelectionHubScreen(
                 description = "Class hazri (attendance), Quran/Namaz/Qaida logs, online classes, leave review & Exam Marks upload.",
                 icon = Icons.Default.School,
                 badge = "TEACHER",
-                accentColor = Color(0xFF6D28D9),
-                badgeColor = Color(0xFFEDE9FE),
-                badgeTextColor = Color(0xFF4C1D95),
+                accentColor = adaptiveAccentInk(isDark, Color(0xFF6D28D9), Color(0xFFC4B5FD)),
+                badgeColor = adaptivePurpleBg(isDark),
+                badgeTextColor = adaptivePurpleFg(isDark),
                 onClick = { onSelectPortal(AppPortalState.TEACHER_LOGIN, false) },
                 testTag = "hub_card_teacher"
             )
@@ -183,12 +320,12 @@ fun PortalSelectionHubScreen(
             PortalChoiceCard(
                 title = "Parent Portal",
                 urduTitle = "والدین و سرپرست • پیرنٹ پورٹل",
-                description = "Bachon ke Quran/Namaz/Qaida logs, live online classes, exam Result Card PDF, hazri, chutti & QR challans.",
+                description = "Bachon ke Quran/Namaz/Qaida logs, live online classes, AI Quiz, Islamic Games & Result Card PDF.",
                 icon = Icons.Default.FamilyRestroom,
                 badge = "PARENT",
-                accentColor = Color(0xFFB45309),
-                badgeColor = Color(0xFFFEF3C7),
-                badgeTextColor = Color(0xFF78350F),
+                accentColor = adaptiveAccentInk(isDark, Color(0xFFB45309), Color(0xFFFCD34D)),
+                badgeColor = adaptiveWarningBg(isDark),
+                badgeTextColor = adaptiveWarningFg(isDark),
                 onClick = { onSelectPortal(AppPortalState.PARENT_LOGIN, false) },
                 testTag = "hub_card_parent"
             )
@@ -196,17 +333,43 @@ fun PortalSelectionHubScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        OutlinedButton(
-            onClick = onSwitchGoogleAccount,
-            shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        Row(
             modifier = Modifier
-                .heightIn(min = 48.dp)
-                .testTag("hub_switch_google_btn")
+                .fillMaxWidth()
+                .widthIn(max = 560.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.SwitchAccount, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Switch Connected Google Account", fontWeight = FontWeight.SemiBold)
+            OutlinedButton(
+                onClick = onSwitchGoogleAccount,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("hub_switch_google_btn")
+            ) {
+                Icon(Icons.Default.SwitchAccount, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Switch Google",
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            OutlinedButton(
+                onClick = onOpenSettings,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("hub_settings_footer_btn")
+            ) {
+                Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Theme & Settings",
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -388,17 +551,20 @@ fun AdminLoginScreen(
     allowPortalModeSwitch: Boolean = true,
     onChangePortalModeWhenUnlocked: () -> Unit,
     onSwitchGoogleAccount: () -> Unit = {},
+    onOpenBoardResultSearch: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     IsolatedPortalLoginTemplate(
         title = "HQA Admin App",
         urduSubtitle = "لاگ ان نظامت اکیڈمی • Dedicated Admin Phone",
         usernameLabel = "Admin Username",
         icon = Icons.Default.AdminPanelSettings,
-        iconBgColor = Color(0xFFD1FAE5),
-        iconTintColor = Color(0xFF064E3B),
+        iconBgColor = adaptiveSuccessBg(isDark),
+        iconTintColor = adaptiveSuccessFg(isDark),
         heroGradient = listOf(EmeraldDeep, EmeraldPrimary, EmeraldRich),
-        securityNotice = "Academy Administration sign-in synced live with Cloud. (First-time default Admin: admin / Admin@123)",
+        securityNotice = "Har naye Google Admin account ko apni alag mehfooz Academy Cloud workspace milti hai (first-time default: admin / Admin@123).",
         usernameTag = "admin_email_input",
         passwordTag = "admin_password_input",
         submitTag = "admin_login_submit_btn",
@@ -407,6 +573,8 @@ fun AdminLoginScreen(
         viewModel = viewModel,
         onChangePortalMode = onChangePortalModeWhenUnlocked,
         onSwitchGoogleAccount = onSwitchGoogleAccount,
+        onOpenBoardResultSearch = onOpenBoardResultSearch,
+        onOpenSettings = onOpenSettings,
         modifier = modifier
     )
 }
@@ -417,17 +585,20 @@ fun TeacherLoginScreen(
     allowPortalModeSwitch: Boolean = true,
     onChangePortalModeWhenUnlocked: () -> Unit,
     onSwitchGoogleAccount: () -> Unit = {},
+    onOpenBoardResultSearch: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     IsolatedPortalLoginTemplate(
         title = "HQA Teacher App",
         urduSubtitle = "لاگ ان اساتذہ کرام • Dedicated Teacher Phone",
         usernameLabel = "Teacher Username (Issued by Admin)",
         icon = Icons.Default.School,
-        iconBgColor = Color(0xFFEDE9FE),
-        iconTintColor = Color(0xFF4C1D95),
+        iconBgColor = adaptivePurpleBg(isDark),
+        iconTintColor = adaptivePurpleFg(isDark),
         heroGradient = listOf(Color(0xFF2E1065), Color(0xFF4C1D95), Color(0xFF6D28D9)),
-        securityNotice = "Username aur Password Academy Admin ki taraf se milta hai aur live Cloud ke sath connected hai.",
+        securityNotice = "Username aur Password Academy Admin ki taraf se milta hai aur apki Academy ke live Cloud ke sath connected hai.",
         usernameTag = "teacher_username_input",
         passwordTag = "teacher_password_input",
         submitTag = "teacher_login_submit_btn",
@@ -436,6 +607,8 @@ fun TeacherLoginScreen(
         viewModel = viewModel,
         onChangePortalMode = onChangePortalModeWhenUnlocked,
         onSwitchGoogleAccount = onSwitchGoogleAccount,
+        onOpenBoardResultSearch = onOpenBoardResultSearch,
+        onOpenSettings = onOpenSettings,
         modifier = modifier
     )
 }
@@ -446,15 +619,18 @@ fun ParentLoginScreen(
     allowPortalModeSwitch: Boolean = true,
     onChangePortalModeWhenUnlocked: () -> Unit,
     onSwitchGoogleAccount: () -> Unit = {},
+    onOpenBoardResultSearch: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     IsolatedPortalLoginTemplate(
         title = "HQA Parent App",
         urduSubtitle = "لاگ ان والدین • Dedicated Parent Phone",
         usernameLabel = "Parent Username (Issued by Admin)",
         icon = Icons.Default.FamilyRestroom,
-        iconBgColor = Color(0xFFFEF3C7),
-        iconTintColor = Color(0xFF78350F),
+        iconBgColor = adaptiveWarningBg(isDark),
+        iconTintColor = adaptiveWarningFg(isDark),
         heroGradient = listOf(Color(0xFF0A4733), Color(0xFF0F6848), Color(0xFF916B00)),
         securityNotice = "Username aur Password Academy Admin ki taraf se milta hai aur apke bachon ka live record dikhata hai.",
         usernameTag = "parent_username_input",
@@ -465,6 +641,8 @@ fun ParentLoginScreen(
         viewModel = viewModel,
         onChangePortalMode = onChangePortalModeWhenUnlocked,
         onSwitchGoogleAccount = onSwitchGoogleAccount,
+        onOpenBoardResultSearch = onOpenBoardResultSearch,
+        onOpenSettings = onOpenSettings,
         modifier = modifier
     )
 }
@@ -487,8 +665,11 @@ private fun IsolatedPortalLoginTemplate(
     viewModel: AcademyViewModel,
     onChangePortalMode: () -> Unit,
     onSwitchGoogleAccount: () -> Unit,
+    onOpenBoardResultSearch: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
@@ -511,10 +692,35 @@ private fun IsolatedPortalLoginTemplate(
             gradientColors = heroGradient,
             cornerRadius = 24.dp
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                if (onOpenSettings != null) {
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .minimumInteractiveComponentSize()
+                            .testTag("login_settings_btn")
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Settings",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                 Box(
                     modifier = Modifier
                         .size(66.dp)
@@ -567,13 +773,14 @@ private fun IsolatedPortalLoginTemplate(
                     style = MaterialTheme.typography.bodySmall.copy(lineHeight = 24.sp),
                     color = GoldChampagne
                 )
-                if (!viewModel.firebaseEmail.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Cloud Sync: ${viewModel.firebaseEmail}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.8f)
-                    )
+                    if (!viewModel.firebaseEmail.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Cloud Sync: ${viewModel.firebaseEmail}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.8f)
+                        )
+                    }
                 }
             }
         }
@@ -634,14 +841,14 @@ private fun IsolatedPortalLoginTemplate(
                     Column {
                         Spacer(modifier = Modifier.height(10.dp))
                         Surface(
-                            color = Color(0xFFFEE2E2),
+                            color = adaptiveErrorBg(isDark),
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                            border = BorderStroke(1.dp, adaptiveErrorFg(isDark).copy(alpha = 0.45f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = errorMessage ?: "",
-                                color = Color(0xFF991B1B),
+                                color = adaptiveErrorFg(isDark),
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 modifier = Modifier.padding(12.dp)
                             )
@@ -738,7 +945,7 @@ private fun IsolatedPortalLoginTemplate(
         Spacer(modifier = Modifier.height(12.dp))
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (allowPortalModeSwitch && AppEditionConfig.ACTIVE_EDITION == AppEditionMode.AUTO_SINGLE_APP) {
@@ -752,6 +959,17 @@ private fun IsolatedPortalLoginTemplate(
                 }
             }
 
+            if (onOpenBoardResultSearch != null) {
+                TextButton(
+                    onClick = onOpenBoardResultSearch,
+                    modifier = Modifier.testTag("login_board_result_btn")
+                ) {
+                    Icon(Icons.Default.WorkspacePremium, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Roll No. Result")
+                }
+            }
+
             TextButton(
                 onClick = onSwitchGoogleAccount,
                 modifier = Modifier.testTag("login_switch_google_btn")
@@ -761,6 +979,7 @@ private fun IsolatedPortalLoginTemplate(
                 Text("Switch Google")
             }
         }
+        Spacer(modifier = Modifier.height(8.dp))
     }
 
     if (showAdminRecoveryDialog && requiredRole == UserRole.ADMIN) {

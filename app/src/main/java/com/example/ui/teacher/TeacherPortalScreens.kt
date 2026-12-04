@@ -42,6 +42,7 @@ import com.example.ui.admin.RecordNamazLogDialog
 import com.example.ui.admin.RecordQuranLessonDialog
 import com.example.ui.admin.UploadBatchExamMarksDialog
 import com.example.ui.components.AttendanceCalendarCard
+import com.example.ui.components.BoardResultSearchScreen
 import com.example.ui.components.EmptyPlaceholderCard
 import com.example.ui.components.IslamicLibraryPortalScreen
 import com.example.ui.components.LeaveRequestCardItem
@@ -52,6 +53,15 @@ import com.example.ui.components.PortalWelcomeBanner
 import com.example.ui.components.ReviewLeaveDialog
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.StudentDigitalIdCardDialog
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveInfoBg
+import com.example.ui.theme.adaptiveInfoFg
+import com.example.ui.theme.adaptiveOrangeBg
+import com.example.ui.theme.adaptiveOrangeFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import kotlinx.coroutines.flow.flowOf
 import java.text.SimpleDateFormat
 import java.util.*
@@ -136,6 +146,7 @@ fun TeacherPortalMainScreen(
     }
 
     var selectedSection by remember { mutableStateOf<Int?>(null) } // null = 2-Column Home Grid
+    var showBoardResultSearch by remember { mutableStateOf(false) }
     var attCalendarMode by remember { mutableStateOf(false) }
     var selectedCalendarStudent by remember { mutableStateOf<Student?>(null) }
     var selectedLogSubTab by remember { mutableStateOf(0) } // 0: Quran, 1: Namaz, 2: Madni Qaida
@@ -168,8 +179,19 @@ fun TeacherPortalMainScreen(
         }
     }
 
-    BackHandler(enabled = selectedSection != null) {
+    BackHandler(enabled = selectedSection != null && !showBoardResultSearch) {
         selectedSection = null
+    }
+
+    if (showBoardResultSearch) {
+        BackHandler { showBoardResultSearch = false }
+        BoardResultSearchScreen(
+            viewModel = viewModel,
+            onBackClick = { showBoardResultSearch = false },
+            suggestedStudents = teacherStudents,
+            modifier = modifier
+        )
+        return
     }
 
     LaunchedEffect(assignedClasses) {
@@ -322,14 +344,14 @@ fun TeacherPortalMainScreen(
 
                         if (pendingLeavesCount > 0 || holidays.isNotEmpty()) {
                             item {
+                                val isDark = LocalIsDarkTheme.current
                                 val nextHoliday = holidays.firstOrNull()
+                                val bannerBg = if (pendingLeavesCount > 0) adaptiveWarningBg(isDark) else adaptiveInfoBg(isDark)
+                                val bannerFg = if (pendingLeavesCount > 0) adaptiveWarningFg(isDark) else adaptiveInfoFg(isDark)
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
-                                    color = if (pendingLeavesCount > 0) Color(0xFFFEF3C7) else Color(0xFFEFF6FF),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (pendingLeavesCount > 0) Color(0xFFF59E0B) else Color(0xFF93C5FD)
-                                    ),
+                                    color = bannerBg,
+                                    border = BorderStroke(1.dp, bannerFg.copy(alpha = 0.4f)),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
@@ -350,7 +372,7 @@ fun TeacherPortalMainScreen(
                                         Icon(
                                             imageVector = if (pendingLeavesCount > 0) Icons.Default.PendingActions else Icons.Default.EventAvailable,
                                             contentDescription = null,
-                                            tint = if (pendingLeavesCount > 0) Color(0xFFB45309) else Color(0xFF2563EB)
+                                            tint = bannerFg
                                         )
                                         Text(
                                             text = if (pendingLeavesCount > 0) {
@@ -359,10 +381,10 @@ fun TeacherPortalMainScreen(
                                                 "Academy Holiday: ${nextHoliday?.title} (${nextHoliday?.date}) — ${nextHoliday?.reason}"
                                             },
                                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Color(0xFF1F2937),
+                                            color = bannerFg,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF6B7280))
+                                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = bannerFg)
                                     }
                                 }
                             }
@@ -552,7 +574,8 @@ fun TeacherPortalMainScreen(
                                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                                     modifier = Modifier.weight(1f)
                                                 )
-                                                StatusBadge(student.quranLevel, Color(0xFFD1FAE5), Color(0xFF065F46))
+                                                val isDark = LocalIsDarkTheme.current
+                                                StatusBadge(student.quranLevel, adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
                                             }
                                             Spacer(modifier = Modifier.height(3.dp))
                                             Text(
@@ -680,11 +703,12 @@ fun TeacherPortalMainScreen(
                             }
 
                             if (attDateHoliday != null) {
+                                val isDark = LocalIsDarkTheme.current
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = Color(0xFFDBEAFE),
-                                    border = BorderStroke(1.dp, Color(0xFF2563EB)),
+                                    color = adaptiveInfoBg(isDark),
+                                    border = BorderStroke(1.dp, adaptiveInfoFg(isDark).copy(alpha = 0.55f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -692,20 +716,21 @@ fun TeacherPortalMainScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(Icons.Default.EventAvailable, contentDescription = null, tint = Color(0xFF1D4ED8), modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.EventAvailable, contentDescription = null, tint = adaptiveInfoFg(isDark), modifier = Modifier.size(18.dp))
                                         Text(
                                             text = "Academy Holiday: ${attDateHoliday.title} — ${attDateHoliday.reason}",
                                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Color(0xFF1E3A8A)
+                                            color = adaptiveInfoFg(isDark)
                                         )
                                     }
                                 }
                             } else if (isAttDateSunday) {
+                                val isDark = LocalIsDarkTheme.current
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = Color(0xFFFFEDD5),
-                                    border = BorderStroke(1.dp, Color(0xFFF97316)),
+                                    color = adaptiveOrangeBg(isDark),
+                                    border = BorderStroke(1.dp, adaptiveOrangeFg(isDark).copy(alpha = 0.55f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -713,11 +738,11 @@ fun TeacherPortalMainScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(Icons.Default.Weekend, contentDescription = null, tint = Color(0xFFC2410C), modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.Weekend, contentDescription = null, tint = adaptiveOrangeFg(isDark), modifier = Modifier.size(18.dp))
                                         Text(
                                             text = "Sunday Weekly Off — No regular Academy classes on $selectedAttDate.",
                                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Color(0xFF9A3412)
+                                            color = adaptiveOrangeFg(isDark)
                                         )
                                     }
                                 }
@@ -940,10 +965,11 @@ fun TeacherPortalMainScreen(
                         ) {
                             if (pendingLeavesCount > 0) {
                                 item {
+                                    val isDark = LocalIsDarkTheme.current
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(12.dp),
-                                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))
+                                        colors = CardDefaults.cardColors(containerColor = adaptiveWarningBg(isDark))
                                     ) {
                                         Row(
                                             modifier = Modifier
@@ -952,11 +978,11 @@ fun TeacherPortalMainScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            Icon(Icons.Default.PendingActions, contentDescription = null, tint = Color(0xFF92400E))
+                                            Icon(Icons.Default.PendingActions, contentDescription = null, tint = adaptiveWarningFg(isDark))
                                             Text(
                                                 text = "$pendingLeavesCount pending leave request(s) awaiting your review.",
                                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                                color = Color(0xFF78350F)
+                                                color = adaptiveWarningFg(isDark)
                                             )
                                         }
                                     }
@@ -1001,6 +1027,24 @@ fun TeacherPortalMainScreen(
                             }
                         }
 
+                        FilledTonalButton(
+                            onClick = {
+                                viewModel.resetBoardResultLookup()
+                                showBoardResultSearch = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .heightIn(min = 48.dp)
+                                .testTag("open_board_result_btn"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.WorkspacePremium, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("آن لائن بورڈ رزلٹ کارڈ (رول نمبر سرچ)", fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+
                         if (assignedClasses.isNotEmpty()) {
                             Button(
                                 onClick = {
@@ -1037,21 +1081,22 @@ fun TeacherPortalMainScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 item {
+                                    val isDark = LocalIsDarkTheme.current
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(12.dp),
-                                        colors = CardDefaults.cardColors(containerColor = Color(0xFFE0F2FE))
+                                        colors = CardDefaults.cardColors(containerColor = adaptiveInfoBg(isDark))
                                     ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            Icon(Icons.Default.EditNote, contentDescription = null, tint = Color(0xFF0369A1))
+                                            Icon(Icons.Default.EditNote, contentDescription = null, tint = adaptiveInfoFg(isDark))
                                             Text(
                                                 text = "Schedule Tests, Mid Exams, or Final Exams for your assigned classes and upload student marks. (Exam/mark deletion remains Admin-only.)",
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = Color(0xFF0C4A6E)
+                                                color = adaptiveInfoFg(isDark)
                                             )
                                         }
                                     }

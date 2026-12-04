@@ -29,6 +29,17 @@ import com.example.data.models.AttendanceRecord
 import com.example.data.models.AttendanceStatus
 import com.example.data.models.HolidayType
 import com.example.data.models.LeaveRequest
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveInfoBg
+import com.example.ui.theme.adaptiveInfoFg
+import com.example.ui.theme.adaptiveOrangeBg
+import com.example.ui.theme.adaptiveOrangeFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -47,6 +58,30 @@ enum class CalendarDateKind(val label: String, val dotColor: Color, val containe
     LATE("Late Arrival", DotAmberLate, Color(0xFFFFEDD5)),
     LEAVE("On Leave", DotYellowLeave, Color(0xFFFEF9C3)),
     UNMARKED("No Record", Color.Transparent, Color(0xFFF3F4F6))
+}
+
+@Composable
+@ReadOnlyComposable
+private fun CalendarDateKind.adaptiveBg(isDark: Boolean): Color = when (this) {
+    CalendarDateKind.HOLIDAY -> adaptiveInfoBg(isDark)
+    CalendarDateKind.SUNDAY -> adaptiveOrangeBg(isDark)
+    CalendarDateKind.PRESENT -> adaptiveSuccessBg(isDark)
+    CalendarDateKind.ABSENT -> adaptiveErrorBg(isDark)
+    CalendarDateKind.LATE -> adaptiveOrangeBg(isDark)
+    CalendarDateKind.LEAVE -> adaptiveWarningBg(isDark)
+    CalendarDateKind.UNMARKED -> MaterialTheme.colorScheme.surfaceVariant
+}
+
+@Composable
+@ReadOnlyComposable
+private fun CalendarDateKind.adaptiveTitleFg(isDark: Boolean): Color = when (this) {
+    CalendarDateKind.HOLIDAY -> adaptiveInfoFg(isDark)
+    CalendarDateKind.SUNDAY -> adaptiveOrangeFg(isDark)
+    CalendarDateKind.PRESENT -> adaptiveSuccessFg(isDark)
+    CalendarDateKind.ABSENT -> adaptiveErrorFg(isDark)
+    CalendarDateKind.LATE -> adaptiveOrangeFg(isDark)
+    CalendarDateKind.LEAVE -> adaptiveWarningFg(isDark)
+    CalendarDateKind.UNMARKED -> MaterialTheme.colorScheme.onSurface
 }
 
 private data class ResolvedDateState(
@@ -178,6 +213,7 @@ fun AttendanceCalendarCard(
     onAddOrEditHolidayClick: ((dateStr: String, existing: AcademyHoliday?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     val todayCal = remember { Calendar.getInstance() }
     val todayStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(todayCal.time) }
     var displayedYear by remember { mutableIntStateOf(todayCal.get(Calendar.YEAR)) }
@@ -366,8 +402,8 @@ fun AttendanceCalendarCard(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(
                                             when {
-                                                isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                                state.kind != CalendarDateKind.UNMARKED -> state.kind.containerColor.copy(alpha = 0.45f)
+                                                isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                state.kind != CalendarDateKind.UNMARKED -> state.kind.adaptiveBg(isDark).copy(alpha = if (isDark) 0.55f else 0.5f)
                                                 else -> Color.Transparent
                                             }
                                         )
@@ -394,7 +430,7 @@ fun AttendanceCalendarCard(
                                                 fontWeight = if (isSelected || isToday) FontWeight.ExtraBold else FontWeight.SemiBold,
                                                 fontSize = 13.sp
                                             ),
-                                            color = if (dayOfWeek == Calendar.SUNDAY) Color(0xFFC2410C) else MaterialTheme.colorScheme.onSurface
+                                            color = if (dayOfWeek == Calendar.SUNDAY) adaptiveOrangeFg(isDark) else MaterialTheme.colorScheme.onSurface
                                         )
                                         Spacer(modifier = Modifier.height(3.dp))
                                         Box(
@@ -427,7 +463,7 @@ fun AttendanceCalendarCard(
             // Tap-for-Reason Detail Card
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = selectedDayState.kind.containerColor,
+                color = selectedDayState.kind.adaptiveBg(isDark),
                 border = BorderStroke(
                     width = 1.dp,
                     color = if (selectedDayState.kind == CalendarDateKind.UNMARKED) {
@@ -459,14 +495,14 @@ fun AttendanceCalendarCard(
                                     .size(10.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (selectedDayState.kind == CalendarDateKind.UNMARKED) Color(0xFF9CA3AF)
+                                        if (selectedDayState.kind == CalendarDateKind.UNMARKED) MaterialTheme.colorScheme.outline
                                         else selectedDayState.kind.dotColor
                                     )
                             )
                             Text(
                                 text = "${selectedDayState.dateStr} • ${selectedDayState.title}",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color(0xFF111827)
+                                color = selectedDayState.kind.adaptiveTitleFg(isDark)
                             )
                         }
                         if (isAdmin && onAddOrEditHolidayClick != null) {
@@ -488,13 +524,13 @@ fun AttendanceCalendarCard(
                     Text(
                         text = selectedDayState.reason,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF374151)
+                        color = selectedDayState.kind.adaptiveTitleFg(isDark).copy(alpha = 0.88f)
                     )
                     if (selectedDayState.holiday != null) {
                         Text(
                             text = "Declared by ${selectedDayState.holiday.createdByName} (${selectedDayState.holiday.holidayType.displayLabel})",
                             style = MaterialTheme.typography.labelSmall,
-                            color = DotBlueHoliday
+                            color = adaptiveInfoFg(isDark)
                         )
                     }
                 }

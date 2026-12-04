@@ -23,6 +23,7 @@ import java.util.*
 @Composable
 fun BulkChallanDialog(
     classes: List<AcademyClass>,
+    settings: AcademySettings = AcademySettings(),
     onDismiss: () -> Unit,
     onGenerate: (classId: String?, month: String, year: Int, dueDate: String) -> Unit
 ) {
@@ -49,7 +50,7 @@ fun BulkChallanDialog(
             ) {
                 Text("Bulk Generate Challans", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
                 Text(
-                    "Issues monthly fee challans embedded with JazzCash (03707304820) & EasyPaisa (03493895409) QR codes.",
+                    "Issues monthly fee challans for ${settings.academyName} embedded with Student Name & Roll No. QR + payment details (JazzCash: ${settings.jazzCashNumber} • EasyPaisa: ${settings.easyPaisaNumber}).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

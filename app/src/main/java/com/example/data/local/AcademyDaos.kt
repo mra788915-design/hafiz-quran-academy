@@ -135,6 +135,9 @@ interface AttendanceDao {
     @Query("SELECT * FROM attendance ORDER BY date DESC LIMIT 200")
     fun getAllAttendanceFlow(): Flow<List<AttendanceRecord>>
 
+    @Query("SELECT * FROM attendance ORDER BY date DESC")
+    suspend fun getAllAttendance(): List<AttendanceRecord>
+
     @Query("SELECT * FROM attendance WHERE id = :id LIMIT 1")
     suspend fun getAttendanceById(id: String): AttendanceRecord?
 
@@ -158,6 +161,9 @@ interface QuranProgressDao {
 
     @Query("SELECT * FROM quran_progress ORDER BY date DESC LIMIT 200")
     fun getAllProgressFlow(): Flow<List<QuranProgressRecord>>
+
+    @Query("SELECT * FROM quran_progress ORDER BY date DESC")
+    suspend fun getAllProgress(): List<QuranProgressRecord>
 
     @Query("SELECT * FROM quran_progress WHERE id = :id LIMIT 1")
     suspend fun getProgressById(id: String): QuranProgressRecord?
@@ -189,6 +195,9 @@ interface NamazLogDao {
     @Query("SELECT * FROM namaz_logs ORDER BY date DESC, timestamp DESC LIMIT 250")
     fun getAllNamazLogsFlow(): Flow<List<NamazLogRecord>>
 
+    @Query("SELECT * FROM namaz_logs ORDER BY date DESC, timestamp DESC")
+    suspend fun getAllNamazLogs(): List<NamazLogRecord>
+
     @Query("SELECT * FROM namaz_logs WHERE id = :id LIMIT 1")
     suspend fun getNamazLogById(id: String): NamazLogRecord?
 
@@ -216,6 +225,9 @@ interface MadniQaidaLogDao {
     @Query("SELECT * FROM madni_qaida_logs ORDER BY date DESC, timestamp DESC LIMIT 250")
     fun getAllQaidaLogsFlow(): Flow<List<MadniQaidaLogRecord>>
 
+    @Query("SELECT * FROM madni_qaida_logs ORDER BY date DESC, timestamp DESC")
+    suspend fun getAllQaidaLogs(): List<MadniQaidaLogRecord>
+
     @Query("SELECT * FROM madni_qaida_logs WHERE id = :id LIMIT 1")
     suspend fun getQaidaLogById(id: String): MadniQaidaLogRecord?
 
@@ -242,6 +254,9 @@ interface LeaveRequestDao {
 
     @Query("SELECT * FROM leave_requests ORDER BY createdAt DESC")
     fun getAllLeaveRequestsFlow(): Flow<List<LeaveRequest>>
+
+    @Query("SELECT * FROM leave_requests ORDER BY createdAt DESC")
+    suspend fun getAllLeaveRequests(): List<LeaveRequest>
 
     @Query("SELECT * FROM leave_requests WHERE id = :id LIMIT 1")
     suspend fun getLeaveById(id: String): LeaveRequest?
@@ -303,6 +318,9 @@ interface FeePaymentDao {
     @Query("SELECT * FROM fee_payments ORDER BY timestamp DESC")
     fun getAllPaymentsFlow(): Flow<List<FeePayment>>
 
+    @Query("SELECT * FROM fee_payments ORDER BY timestamp DESC")
+    suspend fun getAllPayments(): List<FeePayment>
+
     @Query("SELECT * FROM fee_payments WHERE challanId = :challanId ORDER BY timestamp DESC")
     fun getPaymentsByChallanFlow(challanId: String): Flow<List<FeePayment>>
 
@@ -342,6 +360,9 @@ interface FeeSabilillahDao {
     @Query("SELECT * FROM fs_records ORDER BY createdAt DESC")
     fun getAllFsRecordsFlow(): Flow<List<FeeSabilillahRecord>>
 
+    @Query("SELECT * FROM fs_records ORDER BY createdAt DESC")
+    suspend fun getAllFsRecords(): List<FeeSabilillahRecord>
+
     @Query("SELECT * FROM fs_records WHERE studentId = :studentId ORDER BY createdAt DESC")
     fun getFsByStudentFlow(studentId: String): Flow<List<FeeSabilillahRecord>>
 
@@ -374,6 +395,9 @@ interface FeeSabilillahDao {
 interface AnnouncementDao {
     @Query("SELECT * FROM announcements ORDER BY timestamp DESC")
     fun getAllAnnouncementsFlow(): Flow<List<Announcement>>
+
+    @Query("SELECT * FROM announcements ORDER BY timestamp DESC")
+    suspend fun getAllAnnouncements(): List<Announcement>
 
     @Query("SELECT * FROM announcements WHERE id = :id LIMIT 1")
     suspend fun getAnnouncementById(id: String): Announcement?
@@ -638,4 +662,70 @@ interface SyncCleanupDao {
 
     @Query("DELETE FROM holidays")
     suspend fun clearAllHolidays()
+
+    @Query("DELETE FROM schedules")
+    suspend fun clearAllSchedules()
+
+    @Query("DELETE FROM ai_quiz_attempts")
+    suspend fun clearAllAiQuizAttempts()
+}
+
+@Dao
+interface CachedAiQuizDao {
+    @Query("SELECT * FROM cached_ai_quizzes WHERE topic = :topic AND difficulty = :difficulty ORDER BY createdAt DESC LIMIT 10")
+    suspend fun getCachedQuizzes(topic: String, difficulty: String): List<CachedAiQuiz>
+
+    @Query("SELECT * FROM cached_ai_quizzes ORDER BY createdAt DESC LIMIT 25")
+    suspend fun getRecentCachedQuizzes(): List<CachedAiQuiz>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCachedQuiz(quiz: CachedAiQuiz)
+}
+
+@Dao
+interface AiQuizAttemptDao {
+    @Query("SELECT * FROM ai_quiz_attempts ORDER BY createdAt DESC")
+    fun getAllAttemptsFlow(): Flow<List<AiQuizAttempt>>
+
+    @Query("SELECT * FROM ai_quiz_attempts WHERE studentId = :studentId ORDER BY createdAt DESC")
+    fun getAttemptsByStudentFlow(studentId: String): Flow<List<AiQuizAttempt>>
+
+    @Query("SELECT * FROM ai_quiz_attempts WHERE id = :id LIMIT 1")
+    suspend fun getAttemptById(id: String): AiQuizAttempt?
+
+    @Query("SELECT * FROM ai_quiz_attempts ORDER BY createdAt DESC")
+    suspend fun getAllAttempts(): List<AiQuizAttempt>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAttempt(attempt: AiQuizAttempt)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAttempts(attempts: List<AiQuizAttempt>)
+
+    @Query("DELETE FROM ai_quiz_attempts WHERE id = :id")
+    suspend fun deleteAttemptById(id: String)
+}
+
+@Dao
+interface PendingSyncDao {
+    @Query("SELECT * FROM pending_sync_ops ORDER BY updatedAt ASC")
+    suspend fun getAllPendingOps(): List<PendingSyncEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_sync_ops")
+    fun getPendingCountFlow(): Flow<Int>
+
+    @Query("SELECT entityId FROM pending_sync_ops WHERE entityType = :entityType")
+    suspend fun getPendingIdsByType(entityType: String): List<String>
+
+    @Query("SELECT opKey FROM pending_sync_ops WHERE entityType = :entityType AND operation = 'DELETE' AND entityId = :entityId LIMIT 1")
+    suspend fun isPendingDelete(entityType: String, entityId: String): String?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPendingOp(op: PendingSyncEntity)
+
+    @Query("DELETE FROM pending_sync_ops WHERE opKey = :opKey")
+    suspend fun deletePendingOp(opKey: String)
+
+    @Query("DELETE FROM pending_sync_ops")
+    suspend fun clearAllPendingOps()
 }

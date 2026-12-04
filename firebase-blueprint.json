@@ -30,6 +30,16 @@
         "jazzCashNumber": { "type": "string" },
         "onlineAccountTitle": { "type": "string" },
         "easyPaisaIban": { "type": "string" },
+        "tagline": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "bankAccountTitle": { "type": "string" },
+        "bankName": { "type": "string" },
+        "bankAccountNumber": { "type": "string" },
+        "paymentInstructions": { "type": "string" },
+        "authorizedSignatory": { "type": "string" },
+        "easyPaisaRaastQrPayload": { "type": "string" },
         "classIds": { "type": "array" },
         "teacherIds": { "type": "array" },
         "studentIds": { "type": "array" },
@@ -644,6 +654,34 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["holidayId", "academyId", "adminUid", "date", "title", "reason", "holidayType", "createdByName", "createdAt", "updatedAt"]
+    },
+    "CloudBoardResult": {
+      "title": "CloudBoardResult",
+      "description": "BISE-style online roll-number result card summary synced per student within an academy; readable strictly via direct document get by roll number (list disabled).",
+      "type": "object",
+      "properties": {
+        "resultId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "academyName": { "type": "string" },
+        "rollNumber": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "guardianName": { "type": "string" },
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "quranLevel": { "type": "string" },
+        "academicTerm": { "type": "string" },
+        "totalObtained": { "type": "number" },
+        "totalMax": { "type": "number" },
+        "percentage": { "type": "number" },
+        "overallGrade": { "type": "string" },
+        "resultStatus": { "type": "string" },
+        "subjectEntriesJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["resultId", "academyId", "adminUid", "academyName", "rollNumber", "studentId", "studentName", "guardianName", "classId", "className", "quranLevel", "academicTerm", "totalObtained", "totalMax", "percentage", "overallGrade", "resultStatus", "subjectEntriesJson", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -750,6 +788,10 @@
     "/holidays/{holidayId}": {
       "schema": "CloudHoliday",
       "description": "Official Academy holiday / chutti dates and reasons managed by Admin and readable by enrolled Teachers and Parents."
+    },
+    "/board_results/{resultId}": {
+      "schema": "CloudBoardResult",
+      "description": "Online BISE-style Roll No. result sheet per student; direct get only."
     }
   }
 }

@@ -30,6 +30,18 @@ import com.example.ui.components.LeaveRequestCardItem
 import com.example.ui.components.PortalTabSpec
 import com.example.ui.components.ReviewLeaveDialog
 import com.example.ui.components.StatusBadge
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveAccentInk
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveInfoBg
+import com.example.ui.theme.adaptiveInfoFg
+import com.example.ui.theme.adaptiveOrangeBg
+import com.example.ui.theme.adaptiveOrangeFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import kotlinx.coroutines.flow.flowOf
 import java.text.SimpleDateFormat
 import java.util.*
@@ -408,10 +420,11 @@ fun AttendanceManagementScreen(
                             }
                         } else {
                             items(holidays, key = { it.id }) { holiday ->
+                                val isDark = LocalIsDarkTheme.current
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
-                                    color = Color(0xFFEFF6FF),
-                                    border = BorderStroke(1.dp, Color(0xFF93C5FD)),
+                                    color = adaptiveInfoBg(isDark),
+                                    border = BorderStroke(1.dp, adaptiveInfoFg(isDark).copy(alpha = 0.45f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -427,18 +440,22 @@ fun AttendanceManagementScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 StatusBadge(holiday.date, Color(0xFF2563EB), Color.White)
-                                                StatusBadge(holiday.holidayType.displayLabel, Color(0xFFDBEAFE), Color(0xFF1E40AF))
+                                                StatusBadge(
+                                                    holiday.holidayType.displayLabel,
+                                                    MaterialTheme.colorScheme.surface,
+                                                    adaptiveInfoFg(isDark)
+                                                )
                                             }
                                             Spacer(modifier = Modifier.height(6.dp))
                                             Text(
                                                 text = holiday.title,
                                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = Color(0xFF1E3A8A)
+                                                color = adaptiveInfoFg(isDark)
                                             )
                                             Text(
                                                 text = holiday.reason,
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = Color(0xFF1E40AF)
+                                                color = adaptiveInfoFg(isDark).copy(alpha = 0.9f)
                                             )
                                         }
                                         Row {
@@ -449,10 +466,14 @@ fun AttendanceManagementScreen(
                                                     showHolidayDialog = true
                                                 }
                                             ) {
-                                                Icon(Icons.Default.Edit, contentDescription = "Edit Holiday", tint = Color(0xFF2563EB))
+                                                Icon(Icons.Default.Edit, contentDescription = "Edit Holiday", tint = adaptiveInfoFg(isDark))
                                             }
                                             IconButton(onClick = { deletingHoliday = holiday }) {
-                                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Holiday", tint = Color(0xFFDC2626))
+                                                Icon(
+                                                    Icons.Default.DeleteOutline,
+                                                    contentDescription = "Delete Holiday",
+                                                    tint = adaptiveAccentInk(isDark, Color(0xFFDC2626), Color(0xFFFCA5A5))
+                                                )
                                             }
                                         }
                                     }
@@ -516,12 +537,13 @@ fun AttendanceManagementScreen(
                             )
                         }
 
+                        val isDark = LocalIsDarkTheme.current
                         if (selectedDateHoliday != null) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFFDBEAFE),
-                                border = BorderStroke(1.dp, Color(0xFF2563EB)),
+                                color = adaptiveInfoBg(isDark),
+                                border = BorderStroke(1.dp, adaptiveInfoFg(isDark).copy(alpha = 0.55f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -529,11 +551,11 @@ fun AttendanceManagementScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Default.EventAvailable, contentDescription = null, tint = Color(0xFF1D4ED8), modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.EventAvailable, contentDescription = null, tint = adaptiveInfoFg(isDark), modifier = Modifier.size(18.dp))
                                     Text(
                                         text = "Academy Holiday: ${selectedDateHoliday.title} — ${selectedDateHoliday.reason}",
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = Color(0xFF1E3A8A)
+                                        color = adaptiveInfoFg(isDark)
                                     )
                                 }
                             }
@@ -541,8 +563,8 @@ fun AttendanceManagementScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFFFFEDD5),
-                                border = BorderStroke(1.dp, Color(0xFFF97316)),
+                                color = adaptiveOrangeBg(isDark),
+                                border = BorderStroke(1.dp, adaptiveOrangeFg(isDark).copy(alpha = 0.55f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -550,11 +572,11 @@ fun AttendanceManagementScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Default.Weekend, contentDescription = null, tint = Color(0xFFC2410C), modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Weekend, contentDescription = null, tint = adaptiveOrangeFg(isDark), modifier = Modifier.size(18.dp))
                                     Text(
                                         text = "Sunday Weekly Off — Calendar shows an orange weekly off dot for $selectedDate.",
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = Color(0xFF9A3412)
+                                        color = adaptiveOrangeFg(isDark)
                                     )
                                 }
                             }
@@ -566,10 +588,10 @@ fun AttendanceManagementScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            StatPill("Present: $presentCount", Color(0xFFD1E7DD), Color(0xFF0F5132), Modifier.weight(1f))
-                            StatPill("Absent: $absentCount", Color(0xFFF8D7DA), Color(0xFF842029), Modifier.weight(1f))
-                            StatPill("Late: $lateCount", Color(0xFFFFF3CD), Color(0xFF664D03), Modifier.weight(1f))
-                            StatPill("Leave: $leaveCount", Color(0xFFCFF4FC), Color(0xFF055160), Modifier.weight(1f))
+                            StatPill("Present: $presentCount", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark), Modifier.weight(1f))
+                            StatPill("Absent: $absentCount", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark), Modifier.weight(1f))
+                            StatPill("Late: $lateCount", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark), Modifier.weight(1f))
+                            StatPill("Leave: $leaveCount", adaptiveInfoBg(isDark), adaptiveInfoFg(isDark), Modifier.weight(1f))
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -727,7 +749,8 @@ fun AttendanceStudentRow(
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         if (isSavedInCloud) {
-                            StatusBadge("SAVED", Color(0xFFD1E7DD), Color(0xFF0F5132))
+                            val isDark = LocalIsDarkTheme.current
+                            StatusBadge("SAVED", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
                         }
                     }
                     Text(

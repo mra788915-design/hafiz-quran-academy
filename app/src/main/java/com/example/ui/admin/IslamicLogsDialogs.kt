@@ -28,6 +28,13 @@ import com.example.data.models.NamazProgressRating
 import com.example.data.models.QuranProgressRating
 import com.example.data.models.Student
 import com.example.ui.components.StatusBadge
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -106,12 +113,13 @@ fun NamazLogCardItem(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                val isDark = LocalIsDarkTheme.current
                 when (record.rating) {
-                    NamazProgressRating.EXCELLENT -> StatusBadge("EXCELLENT", Color(0xFFD1E7DD), Color(0xFF0F5132))
-                    NamazProgressRating.MEMORIZED -> StatusBadge("MEMORIZED", Color(0xFFD1E7DD), Color(0xFF0F5132))
-                    NamazProgressRating.PRACTICED_GOOD -> StatusBadge("GOOD", Color(0xFFFEF3C7), Color(0xFF92400E))
-                    NamazProgressRating.NEEDS_CORRECTION -> StatusBadge("CORRECT", Color(0xFFFFF3CD), Color(0xFF856404))
-                    NamazProgressRating.MISSED -> StatusBadge("MISSED", Color(0xFFF8D7DA), Color(0xFF842029))
+                    NamazProgressRating.EXCELLENT -> StatusBadge("EXCELLENT", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+                    NamazProgressRating.MEMORIZED -> StatusBadge("MEMORIZED", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+                    NamazProgressRating.PRACTICED_GOOD -> StatusBadge("GOOD", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                    NamazProgressRating.NEEDS_CORRECTION -> StatusBadge("CORRECT", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                    NamazProgressRating.MISSED -> StatusBadge("MISSED", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
                 }
             }
 
@@ -520,12 +528,13 @@ fun MadniQaidaLogCardItem(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                val isDark = LocalIsDarkTheme.current
                 when (record.rating) {
-                    QuranProgressRating.EXCELLENT -> StatusBadge("EXCELLENT", Color(0xFFD1E7DD), Color(0xFF0F5132))
-                    QuranProgressRating.VERY_GOOD -> StatusBadge("VERY GOOD", Color(0xFFD1E7DD), Color(0xFF0F5132))
-                    QuranProgressRating.GOOD -> StatusBadge("GOOD", Color(0xFFFEF3C7), Color(0xFF92400E))
-                    QuranProgressRating.AVERAGE -> StatusBadge("AVERAGE", Color(0xFFFFF3CD), Color(0xFF856404))
-                    QuranProgressRating.NEEDS_REVISION -> StatusBadge("REVISE", Color(0xFFF8D7DA), Color(0xFF842029))
+                    QuranProgressRating.EXCELLENT -> StatusBadge("EXCELLENT", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+                    QuranProgressRating.VERY_GOOD -> StatusBadge("VERY GOOD", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+                    QuranProgressRating.GOOD -> StatusBadge("GOOD", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                    QuranProgressRating.AVERAGE -> StatusBadge("AVERAGE", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                    QuranProgressRating.NEEDS_REVISION -> StatusBadge("REVISE", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
                 }
             }
 

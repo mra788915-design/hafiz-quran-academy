@@ -1995,5 +1995,572 @@ test("Academy Holidays: Admin CRUD allowed; Enrolled Teacher & Parent read; Non-
   await assertSucceeds(adminDb.collection("holidays").doc(holidayId).delete());
 });
 
+// 25. AI Islamic Quiz: Parent & Teacher auto-upload marks (aiq_/mark_aiq_) + ai_quiz_attempts; cannot tamper Admin exams/marks
+test("AI Islamic Quiz: Parent & Teacher auto-upload marks (aiq_/mark_aiq_) + ai_quiz_attempts; cannot tamper Admin exams/marks", async () => {
+  await seedAcademyFixture();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const otherParentDb = testEnv.authenticatedContext(OTHER_PARENT_UID).firestore();
+  const now = new Date();
+  const examId = "aiq_quran_20261201_cls_hifz_1";
+  const markId = `mark_${examId}_${STUDENT_1_ID}`;
+  const attemptId = "aiqa_1001";
+
+  // Parent creates AI Quiz exam (`aiq_*`) for their child's class and uploads `mark_aiq_*` mark
+  await assertSucceeds(
+    parentDb.collection("exams").doc(examId).set({
+      examId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      title: "AI Islamic Quiz: Quran & Surah Knowledge (2026-12-01)",
+      examType: "TEST",
+      subjectName: "Quran & Surah Knowledge",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      academicTerm: "AI Quiz Auto-Grade",
+      examDate: "2026-12-01",
+      totalMarks: 50,
+      passingMarks: 25,
+      instructions: "Auto-generated AI Islamic Quiz marks uploaded from Student Portal.",
+      createdByAdminName: "AI Islamic Quiz",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Parent attaches `aiq_*` exam ID to academy directory & uploads deterministic mark
+  await assertSucceeds(
+    parentDb.collection("academies").doc(ACADEMY_ID).update({
+      examIds: [examId],
+      updatedAt: new Date(),
+    })
+  );
+  await assertSucceeds(
+    parentDb.collection("exam_marks").doc(markId).set({
+      markId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      examId,
+      examTitle: "AI Islamic Quiz: Quran & Surah Knowledge (2026-12-01)",
+      examType: "TEST",
+      subjectName: "Quran & Surah Knowledge",
+      examDate: "2026-12-01",
+      academicTerm: "AI Quiz Auto-Grade",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      studentId: STUDENT_1_ID,
+      studentName: "Muhammad Bilal Farooq",
+      admissionNumber: "HQA-26-0101",
+      obtainedMarks: 40,
+      totalMarks: 50,
+      passingMarks: 25,
+      grade: "A",
+      isAbsent: false,
+      remarks: "AI Quiz (MEDIUM): 4/5 correct",
+      gradedByTeacherId: "ai_quiz_bot",
+      gradedByTeacherName: "AI Islamic Quiz",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    parentDb.collection("students").doc(STUDENT_1_ID).update({
+      recentExamMarkIds: [markId],
+      updatedAt: new Date(),
+    })
+  );
+
+  // Parent records AI Quiz attempt
+  await assertSucceeds(
+    parentDb.collection("ai_quiz_attempts").doc(attemptId).set({
+      attemptId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      studentId: STUDENT_1_ID,
+      studentName: "Muhammad Bilal Farooq",
+      admissionNumber: "HQA-26-0101",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      topic: "Quran & Surah Knowledge",
+      difficulty: "MEDIUM",
+      totalQuestions: 5,
+      correctAnswers: 4,
+      obtainedMarks: 40,
+      totalMarks: 50,
+      grade: "A",
+      quizTitle: "AI Islamic Quiz: Quran & Surah Knowledge (2026-12-01)",
+      examId,
+      markId,
+      submittedByRole: "PARENT",
+      submittedByName: "Farooq Ahmed",
+      submittedByUid: PARENT_UID,
+      isGeneratedByAi: true,
+      attemptedDate: "2026-12-01",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin & Assigned Teacher can read; Other Parent denied
+  await assertSucceeds(adminDb.collection("exam_marks").doc(markId).get());
+  await assertSucceeds(teacherDb.collection("exam_marks").doc(markId).get());
+  await assertSucceeds(teacherDb.collection("ai_quiz_attempts").doc(attemptId).get());
+  await assertSucceeds(parentDb.collection("ai_quiz_attempts").where("studentId", "==", STUDENT_1_ID).get());
+  await assertFails(otherParentDb.collection("ai_quiz_attempts").doc(attemptId).get());
+
+  // Parent CANNOT spoof non-aiq exam or overwrite another student's mark or delete attempts
+  await assertFails(
+    parentDb.collection("exams").doc("exm_forged_1").set({
+      examId: "exm_forged_1",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      title: "Forged Final Exam",
+      examType: "FINAL_EXAM",
+      subjectName: "Hifz",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      academicTerm: "Final",
+      examDate: "2026-12-01",
+      totalMarks: 100,
+      passingMarks: 40,
+      instructions: "",
+      createdByAdminName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    parentDb.collection("exam_marks").doc(`mark_${examId}_${STUDENT_2_ID}`).set({
+      markId: `mark_${examId}_${STUDENT_2_ID}`,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      examId,
+      examTitle: "AI Quiz",
+      examType: "TEST",
+      subjectName: "Quran",
+      examDate: "2026-12-01",
+      academicTerm: "AI Quiz Auto-Grade",
+      classId: CLASS_2_ID,
+      className: "Nazra Class",
+      studentId: STUDENT_2_ID,
+      studentName: "Ayesha",
+      admissionNumber: "HQA-26-0102",
+      obtainedMarks: 50,
+      totalMarks: 50,
+      passingMarks: 25,
+      grade: "A+",
+      isAbsent: false,
+      remarks: "",
+      gradedByTeacherId: "ai_quiz_bot",
+      gradedByTeacherName: "AI Islamic Quiz",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(parentDb.collection("ai_quiz_attempts").doc(attemptId).delete());
+
+  // Admin cleanup succeeds
+  await assertSucceeds(adminDb.collection("ai_quiz_attempts").doc(attemptId).delete());
+  await assertSucceeds(adminDb.collection("exam_marks").doc(markId).delete());
+  await assertSucceeds(adminDb.collection("exams").doc(examId).delete());
+});
+
+// 26. Multi-Tenant Per-Admin Academy Isolation (`acad_<uid>` creates own empty academy; strict isolation from `hqa_main`)
+test("Multi-Tenant Per-Admin Academy Isolation: new Google Admin gets isolated academy and cannot read hqa_main", async () => {
+  await seedAcademyFixture();
+  const secondAdminUid = "second_admin_uid_777";
+  const secondAcademyId = `acad_${secondAdminUid}`;
+  const secondVaultId = `acc_admin_${secondAcademyId}`;
+  const secondTicketHash = sha256Hex(`${secondAcademyId}:owner2:Pass@777`);
+  const secondAdminDb = testEnv.authenticatedContext(secondAdminUid, {
+    email: "new.academy@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ownerEmailDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "mra788915@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const now = new Date();
+
+  // 1. New Admin checks if own academy doc exists (resource == null -> allowed)
+  await assertSucceeds(secondAdminDb.collection("academies").doc(secondAcademyId).get());
+
+  // 2. New Admin creates own empty academy directory
+  await assertSucceeds(
+    secondAdminDb.collection("academies").doc(secondAcademyId).set({
+      academyId: secondAcademyId,
+      adminUid: secondAdminUid,
+      academyName: "New Academy Quran Center",
+      easyPaisaNumber: "03000000000",
+      jazzCashNumber: "03000000000",
+      onlineAccountTitle: "New Academy Quran Center",
+      easyPaisaIban: "PK00HQA0000000000000000",
+      classIds: [],
+      teacherIds: [],
+      studentIds: [],
+      announcementIds: [],
+      examIds: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. New Admin creates scoped auth_ticket, admin_vault, and user session for own academy
+  await assertSucceeds(
+    secondAdminDb.collection("auth_tickets").doc(secondTicketHash).set({
+      ticketHash: secondTicketHash,
+      accountId: secondVaultId,
+      academyId: secondAcademyId,
+      adminUid: secondAdminUid,
+      displayName: "Nazim-e-Aala (Admin)",
+      role: "ADMIN",
+      teacherId: "",
+      assignedClassIds: [],
+      linkedStudentIds: [],
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    secondAdminDb.collection("admin_vault").doc(secondVaultId).set({
+      accountId: secondVaultId,
+      academyId: secondAcademyId,
+      adminUid: secondAdminUid,
+      name: "Nazim-e-Aala (Admin)",
+      username: "owner2",
+      password: "Pass@777",
+      email: "new.academy@gmail.com",
+      phone: "",
+      role: "ADMIN",
+      teacherId: "",
+      assignedClassIds: "",
+      linkedStudentIds: "",
+      ticketHash: secondTicketHash,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    secondAdminDb.collection("users").doc(secondAdminUid).set({
+      userId: secondAdminUid,
+      displayName: "Nazim-e-Aala (Admin)",
+      role: "ADMIN",
+      ticketHash: secondTicketHash,
+      academyId: secondAcademyId,
+      teacherId: "",
+      assignedClassIds: [],
+      linkedStudentIds: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. New Admin can manage their own classes & students cleanly
+  const ownClassId = "cls_acad2_1";
+  const ownStudentId = "std_acad2_1";
+  await assertSucceeds(
+    secondAdminDb.collection("classes").doc(ownClassId).set({
+      classId: ownClassId,
+      academyId: secondAcademyId,
+      adminUid: secondAdminUid,
+      name: "Qaida Morning",
+      section: "A",
+      roomNumber: "Room 1",
+      capacity: 25,
+      assignedTeacherId: "",
+      assignedTeacherName: "",
+      scheduleInfo: "8:00 AM",
+      isActive: true,
+      studentIds: [ownStudentId],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    secondAdminDb.collection("students").doc(ownStudentId).set({
+      studentId: ownStudentId,
+      academyId: secondAcademyId,
+      adminUid: secondAdminUid,
+      admissionNumber: "NQA-26-001",
+      fullName: "Hamza Tariq",
+      guardianName: "Tariq Mehmood",
+      dateOfBirth: "2016-05-01",
+      admissionDate: "2026-12-01",
+      gender: "MALE",
+      contactNumber: "03001112233",
+      alternateContact: "",
+      address: "Lahore",
+      classId: ownClassId,
+      className: "Qaida Morning",
+      teacherId: "",
+      teacherName: "",
+      quranLevel: "Madni Qaida",
+      monthlyFee: 2000,
+      feeCategory: "REGULAR",
+      isFsEligible: false,
+      fsStatus: "NONE",
+      status: "ACTIVE",
+      notes: "",
+      completedCourse: "",
+      completionDate: "",
+      certificateNumber: "",
+      finalGrade: "",
+      certificateRemarks: "",
+      recentAttendanceIds: [],
+      recentProgressIds: [],
+      recentNamazIds: [],
+      recentQaidaIds: [],
+      recentLeaveIds: [],
+      recentChallanIds: [],
+      recentPaymentIds: [],
+      recentExamMarkIds: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. Isolation assertions: secondAdmin CANNOT read hqa_main data or claim hqa_main session
+  await assertFails(secondAdminDb.collection("academies").doc(ACADEMY_ID).get());
+  await assertFails(secondAdminDb.collection("students").doc(STUDENT_1_ID).get());
+  await assertFails(secondAdminDb.collection("students").where("adminUid", "==", ADMIN_UID).get());
+  await assertFails(secondAdminDb.collection("admin_vault").doc("acc_prnt_1").get());
+  await assertFails(
+    secondAdminDb.collection("academies").doc("acad_other_uid_spoof").set({
+      academyId: "acad_other_uid_spoof",
+      adminUid: secondAdminUid,
+      academyName: "Spoof",
+      easyPaisaNumber: "03000000000",
+      jazzCashNumber: "03000000000",
+      onlineAccountTitle: "Spoof",
+      easyPaisaIban: "PK00HQA0000000000000000",
+      classIds: [],
+      teacherIds: [],
+      studentIds: [],
+      announcementIds: [],
+      examIds: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 6. HQA main owner CANNOT access secondAdmin's private tenant academy either
+  await assertFails(ownerEmailDb.collection("academies").doc(secondAcademyId).get());
+  await assertFails(ownerEmailDb.collection("students").doc(ownStudentId).get());
+  await assertFails(ownerEmailDb.collection("admin_vault").doc(secondVaultId).get());
+});
+
+// 27. Online BISE-Style Roll No. Board Results (`get` lookup allowed signed-in; `list` denied; cross-tenant write denied)
+test("Online BISE Board Results: signed-in get by roll resultId allowed, list denied, cross-tenant write denied", async () => {
+  await seedAcademyFixture();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(ATTACKER_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date();
+  const resultId = "res_hqa_main_HQA_26_0101";
+
+  // Admin writes BISE-style board result card
+  await assertSucceeds(
+    adminDb.collection("board_results").doc(resultId).set({
+      resultId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      academyName: "Hafiz Quran Academy",
+      rollNumber: "HQA-26-0101",
+      studentId: STUDENT_1_ID,
+      studentName: "Muhammad Bilal Farooq",
+      guardianName: "Farooq Ahmed",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      quranLevel: "Juz 12 Hifz",
+      academicTerm: "Annual Board Exam 2026",
+      totalObtained: 270,
+      totalMax: 300,
+      percentage: 90,
+      overallGrade: "A+ (Mumtaz)",
+      resultStatus: "PASS",
+      subjectEntriesJson: '[{"examId":"ex1","examTitle":"Hifz Annual","subjectName":"Hifz-ul-Quran","examType":"FINAL_EXAM","examDate":"2026-11-30","obtainedMarks":90,"totalMarks":100,"passingMarks":40,"grade":"A+","isAbsent":false}]',
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Any signed-in user can get a single result card by exact roll resultId (BISE Roll No. search)
+  await assertSucceeds(adminDb.collection("board_results").doc(resultId).get());
+  await assertSucceeds(teacherDb.collection("board_results").doc(resultId).get());
+  await assertSucceeds(parentDb.collection("board_results").doc(resultId).get());
+  await assertSucceeds(outsiderDb.collection("board_results").doc(resultId).get());
+
+  // Unauthenticated reads & ALL collection list queries are strictly denied
+  await assertFails(unauthDb.collection("board_results").doc(resultId).get());
+  await assertFails(adminDb.collection("board_results").get());
+  await assertFails(outsiderDb.collection("board_results").where("academyId", "==", ACADEMY_ID).get());
+
+  // Parent & Teacher of that student/class can update board result card; outsider CANNOT modify or delete
+  await assertSucceeds(
+    parentDb.collection("board_results").doc(resultId).update({
+      totalObtained: 280,
+      totalMax: 300,
+      percentage: 93.3,
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(
+    outsiderDb.collection("board_results").doc(resultId).update({
+      totalObtained: 300,
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(outsiderDb.collection("board_results").doc(resultId).delete());
+  await assertSucceeds(adminDb.collection("board_results").doc(resultId).delete());
+});
+
+// 28. Per-Admin Customizable Payment Options & Strict Multi-Tenant Isolation
+test("Per-Admin Custom Payment Options: each Admin customizes own academy payment accounts; Teacher/Parent/Other Admin blocked", async () => {
+  await seedAcademyFixture();
+  const secondAdminUid = "admin_payment_custom_uid";
+  const secondAcademyId = `acad_${secondAdminUid}`;
+  const secondTeacherUid = "teacher_custom_uid";
+  const secondAdminDb = testEnv.authenticatedContext(secondAdminUid, {
+    email: "custom.nazim@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const secondTeacherDb = testEnv.authenticatedContext(secondTeacherUid).firestore();
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "mra788915@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const now = new Date();
+  const adminTicketHash = sha256Hex(`${secondAcademyId}|owner:Pass@2026`);
+  const teacherTicketHash = sha256Hex(`${secondAcademyId}|ustad2:Pass@2026`);
+
+  await assertSucceeds(
+    secondAdminDb.collection("academies").doc(secondAcademyId).set({
+      academyId: secondAcademyId,
+      adminUid: secondAdminUid,
+      academyName: "Madrasa Noor-ul-Quran",
+      easyPaisaNumber: "03119998877",
+      jazzCashNumber: "03001112233",
+      onlineAccountTitle: "QARI SALMAN AHMAD",
+      easyPaisaIban: "PK12MEZN0002310104567890",
+      tagline: "Tahfiz & Nazra Institute",
+      phone: "03119998877",
+      email: "noor@academy.pk",
+      address: "Model Town, Lahore",
+      bankAccountTitle: "QARI SALMAN AHMAD",
+      bankName: "Meezan Bank",
+      bankAccountNumber: "02310104567890",
+      paymentInstructions: "Pay via Meezan Bank or EasyPaisa 03119998877",
+      authorizedSignatory: "Nazim Qari Salman",
+      easyPaisaRaastQrPayload: "",
+      classIds: [],
+      teacherIds: ["tchr_200"],
+      studentIds: [],
+      announcementIds: [],
+      examIds: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Claim Admin & enroll Teacher in secondAcademyId
+  await assertSucceeds(
+    secondAdminDb.collection("auth_tickets").doc(adminTicketHash).set({
+      ticketHash: adminTicketHash,
+      accountId: "acc_admin_2",
+      academyId: secondAcademyId,
+      adminUid: secondAdminUid,
+      displayName: "Qari Salman",
+      role: "ADMIN",
+      teacherId: "",
+      assignedClassIds: [],
+      linkedStudentIds: [],
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    secondAdminDb.collection("auth_tickets").doc(teacherTicketHash).set({
+      ticketHash: teacherTicketHash,
+      accountId: "acc_teacher_2",
+      academyId: secondAcademyId,
+      adminUid: secondAdminUid,
+      displayName: "Ustad Bilal",
+      role: "TEACHER",
+      teacherId: "tchr_200",
+      assignedClassIds: [],
+      linkedStudentIds: [],
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    secondAdminDb.collection("users").doc(secondAdminUid).set({
+      userId: secondAdminUid,
+      displayName: "Qari Salman",
+      role: "ADMIN",
+      ticketHash: adminTicketHash,
+      academyId: secondAcademyId,
+      teacherId: "",
+      assignedClassIds: [],
+      linkedStudentIds: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    secondTeacherDb.collection("users").doc(secondTeacherUid).set({
+      userId: secondTeacherUid,
+      displayName: "Ustad Bilal",
+      role: "TEACHER",
+      ticketHash: teacherTicketHash,
+      academyId: secondAcademyId,
+      teacherId: "tchr_200",
+      assignedClassIds: [],
+      linkedStudentIds: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin 2 updates own custom payment options
+  await assertSucceeds(
+    secondAdminDb.collection("academies").doc(secondAcademyId).update({
+      easyPaisaNumber: "03127776655",
+      jazzCashNumber: "03018889900",
+      bankName: "HBL Islamic",
+      updatedAt: new Date(),
+    })
+  );
+
+  // Enrolled Teacher can read academy directory (so challan/cards display custom details), CANNOT alter payment numbers
+  await assertSucceeds(secondTeacherDb.collection("academies").doc(secondAcademyId).get());
+  await assertFails(
+    secondTeacherDb.collection("academies").doc(secondAcademyId).update({
+      easyPaisaNumber: "03440001122",
+      updatedAt: new Date(),
+    })
+  );
+
+  // Cross-tenant isolation: Admin 2 cannot touch hqa_main, HQA owner cannot touch secondAcademyId
+  await assertFails(secondAdminDb.collection("academies").doc(ACADEMY_ID).get());
+  await assertFails(
+    secondAdminDb.collection("academies").doc(ACADEMY_ID).update({
+      easyPaisaNumber: "03127776655",
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(ownerDb.collection("academies").doc(secondAcademyId).get());
+});
+
+
+
+
 
 

@@ -25,6 +25,14 @@ import androidx.compose.ui.window.Dialog
 import com.example.data.models.ApprovalStatus
 import com.example.data.models.LeaveRequest
 import com.example.data.models.Student
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveAccentInk
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -46,6 +54,7 @@ fun LeaveRequestCardItem(
     onReject: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null
 ) {
+    val isDark = LocalIsDarkTheme.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -69,9 +78,9 @@ fun LeaveRequestCardItem(
                     )
                 }
                 when (leave.status) {
-                    ApprovalStatus.APPROVED -> StatusBadge("APPROVED", Color(0xFFD1E7DD), Color(0xFF0F5132))
-                    ApprovalStatus.PENDING -> StatusBadge("PENDING", Color(0xFFFEF3C7), Color(0xFF92400E))
-                    ApprovalStatus.REJECTED -> StatusBadge("REJECTED", Color(0xFFFEE2E2), Color(0xFF991B1B))
+                    ApprovalStatus.APPROVED -> StatusBadge("APPROVED", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+                    ApprovalStatus.PENDING -> StatusBadge("PENDING", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                    ApprovalStatus.REJECTED -> StatusBadge("REJECTED", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
                 }
             }
 
@@ -116,7 +125,7 @@ fun LeaveRequestCardItem(
                 Text(
                     text = "Reviewed by ${leave.reviewerName} (${leave.reviewerRole}) on ${leave.reviewedDate}",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (leave.status == ApprovalStatus.APPROVED) Color(0xFF0F5132) else Color(0xFF991B1B)
+                    color = if (leave.status == ApprovalStatus.APPROVED) adaptiveSuccessFg(isDark) else adaptiveErrorFg(isDark)
                 )
                 if (leave.reviewerRemarks.isNotBlank()) {
                     Text(
@@ -139,7 +148,9 @@ fun LeaveRequestCardItem(
                     if (canDelete) {
                         OutlinedButton(
                             onClick = { onDelete?.invoke() },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFDC2626)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = adaptiveAccentInk(isDark, Color(0xFFDC2626), Color(0xFFFCA5A5))
+                            ),
                             modifier = Modifier
                                 .height(36.dp)
                                 .testTag("delete_leave_${leave.id}"),
@@ -153,7 +164,9 @@ fun LeaveRequestCardItem(
                     if (canApproveReject) {
                         OutlinedButton(
                             onClick = { onReject?.invoke() },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFDC2626)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = adaptiveAccentInk(isDark, Color(0xFFDC2626), Color(0xFFFCA5A5))
+                            ),
                             modifier = Modifier
                                 .height(36.dp)
                                 .testTag("reject_leave_${leave.id}"),
@@ -362,10 +375,11 @@ fun ReviewLeaveDialog(
                     style = MaterialTheme.typography.bodySmall
                 )
                 if (approveChoice) {
+                    val isDark = LocalIsDarkTheme.current
                     Text(
                         text = "Approving will automatically mark LEAVE in the Attendance Register for these dates.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF0F5132)
+                        color = adaptiveSuccessFg(isDark)
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

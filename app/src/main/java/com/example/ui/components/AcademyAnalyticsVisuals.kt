@@ -41,6 +41,9 @@ import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.JameelNooriNastaleeqFontFamily
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
 import com.example.ui.theme.formatBilingualUrduText
 import com.example.util.QrCodeGenerator
 import java.text.NumberFormat
@@ -162,9 +165,10 @@ fun AcademyAnalyticsOverviewCard(
                     )
                 }
                 if (liveClassesCount > 0) {
+                    val isDark = LocalIsDarkTheme.current
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = Color(0xFFDCFCE7),
+                        color = adaptiveSuccessBg(isDark),
                         modifier = Modifier.clickable(onClick = onOpenOnlineClasses)
                     ) {
                         Row(
@@ -176,7 +180,7 @@ fun AcademyAnalyticsOverviewCard(
                             Text(
                                 text = "$liveClassesCount Live",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color(0xFF065F46)
+                                color = adaptiveSuccessFg(isDark)
                             )
                         }
                     }
@@ -522,10 +526,11 @@ fun AdminGlobalSearchDialog(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                                val isDark = LocalIsDarkTheme.current
                                 StatusBadge(
                                     text = item.badge,
-                                    containerColor = Color(0xFFD1FAE5),
-                                    contentColor = Color(0xFF065F46)
+                                    containerColor = adaptiveSuccessBg(isDark),
+                                    contentColor = adaptiveSuccessFg(isDark)
                                 )
                             }
                         }

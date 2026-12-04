@@ -140,6 +140,26 @@ class ExampleRobolectricTest {
             BinaryBitmap(HybridBinarizer(RGBLuminanceSource(cropSize, cropSize, croppedPixels)))
         ).text
         assertEquals(QrCodeGenerator.OFFICIAL_EASYPAISA_RAAST_QR, printedQrDecoded)
+
+        // 2. Also scan the dedicated Student Name & Roll No. Verification QR on Copy #1 right column (144 DPI vector render)
+        val hiResBitmap = ChallanPdfGenerator.renderThreeCopyChallanBitmap(challan, repository.settings, context, scale = 2f)
+        val studentCropX = 330
+        val studentCropY = 860
+        val studentCropSize = 166
+        val studentCropBitmap = android.graphics.Bitmap.createBitmap(
+            hiResBitmap,
+            studentCropX,
+            studentCropY,
+            studentCropSize,
+            studentCropSize
+        )
+        val decodedStudentQr = QrCodeGenerator.decodeQrFromBitmap(studentCropBitmap)
+        assertNotNull("Expected Student & Roll No. QR on Challan PDF to decode cleanly", decodedStudentQr)
+        val parsedInfo = QrCodeGenerator.parseChallanQrDetails(decodedStudentQr!!)
+        assertTrue(parsedInfo.isStudentChallanQr)
+        assertEquals("Muhammad Bilal Farooq", parsedInfo.studentName)
+        assertEquals("HQA-26-0101", parsedInfo.rollNumber)
+        assertEquals("HQA-202610-0101-789", parsedInfo.challanNumber)
     }
 
     @Test
@@ -483,4 +503,42 @@ class ExampleRobolectricTest {
         assertEquals("", noticeNotif.targetStudentId)
         assertTrue(emittedCallbackCount >= 1)
     }
+
+    @Test
+    fun `offline login succeeds even when classes already exist and userDao was empty`() = runBlocking {
+        // Simulate cloud-synced classes without admin_vault user rows
+        database.classDao().insertClass(
+            com.example.data.models.AcademyClass(
+                id = "cls_cloud_1",
+                name = "Cloud Synced Halaqah",
+                section = "Morning"
+            )
+        )
+        assertTrue(database.userDao().getAllUsers().isEmpty())
+
+        val adminRes = repository.authenticatePortalUser("admin", "Admin@123", UserRole.ADMIN)
+        assertTrue("Expected offline admin fallback login to succeed", adminRes.isSuccess)
+
+        val teacherRes = repository.authenticatePortalUser("qari.abdullah", "Tchr@101", UserRole.TEACHER)
+        assertTrue("Expected offline teacher fallback login to succeed", teacherRes.isSuccess)
+
+        val parentRes = repository.authenticatePortalUser("p.farooq", "Prnt@101", UserRole.PARENT)
+        assertTrue("Expected offline parent fallback login to succeed", parentRes.isSuccess)
+    }
+
+    @Test
+    fun `online verified custom credentials work offline after caching`() = runBlocking {
+        val customProfile = com.example.data.remote.CloudUserProfile(
+            userId = "uid_custom_1",
+            displayName = "Hafiz Salman",
+            role = UserRole.PARENT,
+            linkedStudentIds = listOf("std_1")
+        )
+        repository.cacheVerifiedOnlineAccount("salman.parent", "Custom@99", customProfile)
+
+        val offlineAuth = repository.authenticatePortalUser("salman.parent", "Custom@99", UserRole.PARENT)
+        assertTrue(offlineAuth.isSuccess)
+        assertEquals("Hafiz Salman", offlineAuth.getOrThrow().name)
+    }
 }
+

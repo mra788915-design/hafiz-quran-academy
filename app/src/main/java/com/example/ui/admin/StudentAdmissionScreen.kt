@@ -31,6 +31,16 @@ import com.example.ui.components.CertificatePreviewAndPrintDialog
 import com.example.ui.components.EmptyPlaceholderCard
 import com.example.ui.components.IssueCourseCertificateDialog
 import com.example.ui.components.StatusBadge
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveAccentInk
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveNeutralChipBg
+import com.example.ui.theme.adaptiveNeutralChipFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.*
@@ -43,6 +53,7 @@ fun StudentAdmissionScreen(
 ) {
     val allStudents by viewModel.students.collectAsState(initial = emptyList())
     val classes by viewModel.classes.collectAsState(initial = emptyList())
+    val settings by viewModel.academySettings.collectAsState()
     val teachers by viewModel.teachers.collectAsState(initial = emptyList())
 
     var searchQuery by remember { mutableStateOf("") }
@@ -282,7 +293,7 @@ fun StudentAdmissionScreen(
     studentForSanadPreview?.let { student ->
         CertificatePreviewAndPrintDialog(
             student = student,
-            settings = viewModel.repository.settings,
+            settings = settings,
             onEditDetails = {
                 val target = student
                 studentForSanadPreview = null
@@ -347,6 +358,7 @@ fun StudentItemCard(
     onPrintSanadClick: () -> Unit = {}
 ) {
     val formatter = remember { NumberFormat.getNumberInstance(Locale.US) }
+    val isDark = LocalIsDarkTheme.current
 
     Card(
         modifier = Modifier
@@ -387,7 +399,7 @@ fun StudentItemCard(
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                         )
                         if (student.isFsEligible) {
-                            StatusBadge("FS", Color(0xFFFEF3C7), Color(0xFF92400E))
+                            StatusBadge("FS", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
                         }
                     }
                     Spacer(modifier = Modifier.height(2.dp))
@@ -411,10 +423,10 @@ fun StudentItemCard(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     when (student.status) {
-                        StudentStatus.ACTIVE -> StatusBadge("ACTIVE", Color(0xFFD1E7DD), Color(0xFF0F5132))
-                        StudentStatus.COMPLETED -> StatusBadge("COMPLETED • SANAD", Color(0xFFFEF3C7), Color(0xFF92400E))
-                        StudentStatus.INACTIVE -> StatusBadge("INACTIVE", Color(0xFFE5E7EB), Color(0xFF374151))
-                        StudentStatus.WITHDRAWN -> StatusBadge("WITHDRAWN", Color(0xFFFEE2E2), Color(0xFF991B1B))
+                        StudentStatus.ACTIVE -> StatusBadge("ACTIVE", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+                        StudentStatus.COMPLETED -> StatusBadge("COMPLETED • SANAD", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                        StudentStatus.INACTIVE -> StatusBadge("INACTIVE", adaptiveNeutralChipBg(isDark), adaptiveNeutralChipFg(isDark))
+                        StudentStatus.WITHDRAWN -> StatusBadge("WITHDRAWN", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
                     }
                 }
             }
@@ -429,8 +441,8 @@ fun StudentItemCard(
                     Button(
                         onClick = onPrintSanadClick,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF0B4F32),
-                            contentColor = Color.White
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier
                             .height(34.dp)
@@ -444,7 +456,9 @@ fun StudentItemCard(
                 } else if (student.status == StudentStatus.ACTIVE) {
                     OutlinedButton(
                         onClick = onCompleteCourseClick,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFB45309)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = adaptiveAccentInk(isDark, Color(0xFFB45309), Color(0xFFFCD34D))
+                        ),
                         modifier = Modifier
                             .height(34.dp)
                             .testTag("complete_course_${student.id}"),
@@ -468,7 +482,9 @@ fun StudentItemCard(
                 }
                 OutlinedButton(
                     onClick = onRemoveClick,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFDC2626)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = adaptiveAccentInk(isDark, Color(0xFFDC2626), Color(0xFFFCA5A5))
+                    ),
                     modifier = Modifier
                         .height(34.dp)
                         .testTag("remove_student_${student.id}"),

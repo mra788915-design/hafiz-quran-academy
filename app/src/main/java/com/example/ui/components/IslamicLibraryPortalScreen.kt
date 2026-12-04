@@ -32,7 +32,10 @@ import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.JameelNooriNastaleeqFontFamily
+import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.QuranArabicFontFamily
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
 import com.example.ui.theme.formatBilingualUrduText
 import com.example.util.ArabicWordReciter
 import com.example.util.rememberArabicWordReciter
@@ -185,13 +188,13 @@ fun IslamicLibraryPortalScreen(
                     onClick = { if (arabicFontSizeSp > 18) arabicFontSizeSp -= 2 },
                     modifier = Modifier.size(34.dp)
                 ) {
-                    Text("A-", color = EmeraldDeep, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("A-", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
                 IconButton(
                     onClick = { if (arabicFontSizeSp < 38) arabicFontSizeSp += 2 },
                     modifier = Modifier.size(34.dp)
                 ) {
-                    Text("A+", color = EmeraldDeep, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("A+", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         }
@@ -303,20 +306,21 @@ private fun PortalMadniQaidaView(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        val isDark = LocalIsDarkTheme.current
                         Text(
                             text = selectedLesson.titleUrdu,
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontFamily = JameelNooriNastaleeqFontFamily,
                                 fontSize = 20.sp
                             ),
-                            color = EmeraldPrimary
+                            color = MaterialTheme.colorScheme.primary
                         )
 
                         if (translationMode != TranslationMode.ARABIC_ONLY) {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = Color(0xFFECFDF5),
-                                border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                                color = adaptiveSuccessBg(isDark),
+                                border = BorderStroke(1.dp, adaptiveSuccessFg(isDark).copy(alpha = 0.35f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -329,7 +333,7 @@ private fun PortalMadniQaidaView(
                                                 lineHeight = 30.sp,
                                                 textAlign = TextAlign.End
                                             ),
-                                            color = EmeraldDeep,
+                                            color = adaptiveSuccessFg(isDark),
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                     }
@@ -337,7 +341,7 @@ private fun PortalMadniQaidaView(
                                         Text(
                                             text = selectedLesson.tajweedSummaryEnglish,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color(0xFF065F46)
+                                            color = adaptiveSuccessFg(isDark)
                                         )
                                     }
                                 }

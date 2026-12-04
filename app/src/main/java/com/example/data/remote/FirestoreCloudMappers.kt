@@ -27,6 +27,12 @@ object FirestoreCloudMappers {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
+    fun computeScopedTicketHash(academyId: String, username: String, password: String): String {
+        val canonical = "${sanitizeId(academyId)}|${username.trim().lowercase(Locale.US)}:${password.trim()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     fun sanitizeId(raw: String): String {
         val cleaned = raw.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
         return cleaned.take(120).ifBlank { "id_${System.currentTimeMillis()}" }
@@ -429,13 +435,17 @@ object FirestoreCloudMappers {
     fun buildAuthTicketPayload(
         account: UserAccount,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID,
+        explicitTicketHash: String? = null
     ): Pair<String, Map<String, Any>> {
-        val ticketHash = computeTicketHash(account.username, account.password)
+        val cleanAcademyId = sanitizeId(academyId)
+        val ticketHash = explicitTicketHash?.takeIf { it.length == 64 }
+            ?: computeTicketHash(account.username, account.password)
         val map = mapOf<String, Any>(
             "ticketHash" to ticketHash,
             "accountId" to sanitizeId(account.id),
-            "academyId" to ACADEMY_ID,
+            "academyId" to cleanAcademyId,
             "adminUid" to adminUid,
             "displayName" to account.name.take(120).ifBlank { "Portal User" },
             "role" to account.role.name,
@@ -453,10 +463,11 @@ object FirestoreCloudMappers {
         account: UserAccount,
         adminUid: String,
         ticketHash: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "accountId" to sanitizeId(account.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "name" to account.name.take(120).ifBlank { "Portal User" },
         "username" to account.username.trim().take(60),
@@ -477,10 +488,11 @@ object FirestoreCloudMappers {
         c: AcademyClass,
         adminUid: String,
         studentIds: List<String>,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "classId" to sanitizeId(c.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "name" to c.name.take(120).ifBlank { "Halaqah" },
         "section" to c.section.take(60).ifBlank { "Morning" },
@@ -498,10 +510,11 @@ object FirestoreCloudMappers {
     fun buildTeacherPayload(
         t: Teacher,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "teacherId" to sanitizeId(t.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "fullName" to t.fullName.take(120).ifBlank { "Teacher" },
         "contactNumber" to t.contactNumber.take(40).ifBlank { "0000000000" },
@@ -527,10 +540,11 @@ object FirestoreCloudMappers {
         recentChallanIds: List<String> = emptyList(),
         recentPaymentIds: List<String> = emptyList(),
         recentExamMarkIds: List<String> = emptyList(),
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "studentId" to sanitizeId(s.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "admissionNumber" to s.admissionNumber.take(40).ifBlank { "HQA-0001" },
         "fullName" to s.fullName.take(120).ifBlank { "Student" },
@@ -572,10 +586,11 @@ object FirestoreCloudMappers {
     fun buildAttendancePayload(
         a: AttendanceRecord,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "attendanceId" to sanitizeId(a.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "date" to a.date.take(20).ifBlank { "2026-01-01" },
         "classId" to sanitizeId(a.classId),
@@ -594,10 +609,11 @@ object FirestoreCloudMappers {
         p: QuranProgressRecord,
         classId: String,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "progressId" to sanitizeId(p.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "date" to p.date.take(20).ifBlank { "2026-01-01" },
         "classId" to sanitizeId(classId),
@@ -625,10 +641,11 @@ object FirestoreCloudMappers {
         n: NamazLogRecord,
         classId: String,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "logId" to sanitizeId(n.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "date" to n.date.take(20).ifBlank { "2026-01-01" },
         "classId" to sanitizeId(classId),
@@ -651,10 +668,11 @@ object FirestoreCloudMappers {
         q: MadniQaidaLogRecord,
         classId: String,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "logId" to sanitizeId(q.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "date" to q.date.take(20).ifBlank { "2026-01-01" },
         "classId" to sanitizeId(classId),
@@ -679,10 +697,11 @@ object FirestoreCloudMappers {
     fun buildLeaveRequestPayload(
         l: LeaveRequest,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "leaveId" to sanitizeId(l.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "studentId" to sanitizeId(l.studentId),
         "studentName" to l.studentName.take(120).ifBlank { "Student" },
@@ -708,10 +727,11 @@ object FirestoreCloudMappers {
     fun buildChallanPayload(
         ch: FeeChallan,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "challanId" to sanitizeId(ch.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "challanNumber" to ch.challanNumber.take(60).ifBlank { "HQA-CH-001" },
         "studentId" to sanitizeId(ch.studentId),
@@ -743,10 +763,11 @@ object FirestoreCloudMappers {
     fun buildPaymentPayload(
         p: FeePayment,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "paymentId" to sanitizeId(p.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "challanId" to sanitizeId(p.challanId),
         "challanNumber" to p.challanNumber.take(60).ifBlank { "HQA-CH-001" },
@@ -765,10 +786,11 @@ object FirestoreCloudMappers {
     fun buildFsPayload(
         fs: FeeSabilillahRecord,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> = mapOf(
         "fsId" to sanitizeId(fs.id),
-        "academyId" to ACADEMY_ID,
+        "academyId" to sanitizeId(academyId),
         "adminUid" to adminUid,
         "studentId" to sanitizeId(fs.studentId),
         "studentName" to fs.studentName.take(120).ifBlank { "Student" },
@@ -790,13 +812,14 @@ object FirestoreCloudMappers {
     fun buildAnnouncementPayload(
         a: Announcement,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> {
         val validTarget = if (a.targetRole in listOf("All", "Teachers", "Parents")) a.targetRole else "All"
         val validPriority = if (a.priority in listOf("Normal", "High", "Urgent")) a.priority else "Normal"
         return mapOf(
             "announcementId" to sanitizeId(a.id),
-            "academyId" to ACADEMY_ID,
+            "academyId" to sanitizeId(academyId),
             "adminUid" to adminUid,
             "title" to a.title.take(150).ifBlank { "Academy Notice" },
             "content" to a.content.take(1500).ifBlank { "Notice" },
@@ -812,13 +835,14 @@ object FirestoreCloudMappers {
     fun buildExamPayload(
         exam: AcademyExam,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> {
         val total = exam.totalMarks.coerceIn(1.0, 1000.0)
         val passing = exam.passingMarks.coerceIn(0.0, total)
         return mapOf(
             "examId" to sanitizeId(exam.id),
-            "academyId" to ACADEMY_ID,
+            "academyId" to sanitizeId(academyId),
             "adminUid" to adminUid,
             "title" to exam.title.trim().take(150).ifBlank { "Academy Assessment" },
             "examType" to exam.examType.name,
@@ -839,7 +863,8 @@ object FirestoreCloudMappers {
     fun buildExamMarkPayload(
         m: ExamMarkRecord,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> {
         val total = m.totalMarks.coerceIn(1.0, 1000.0)
         val passing = m.passingMarks.coerceIn(0.0, total)
@@ -849,7 +874,7 @@ object FirestoreCloudMappers {
         }
         return mapOf(
             "markId" to sanitizeId(m.id),
-            "academyId" to ACADEMY_ID,
+            "academyId" to sanitizeId(academyId),
             "adminUid" to adminUid,
             "examId" to sanitizeId(m.examId),
             "examTitle" to m.examTitle.take(150).ifBlank { "Academy Assessment" },
@@ -905,21 +930,23 @@ object FirestoreCloudMappers {
         rolesList: List<String>,
         targetStudentId: String,
         targetClassId: String,
-        targetTeacherId: String
+        targetTeacherId: String,
+        academyId: String = ACADEMY_ID
     ): List<String> {
+        val cleanAcad = sanitizeId(academyId)
         val cleanSid = targetStudentId.trim()
         val cleanCid = targetClassId.trim()
         val cleanTid = targetTeacherId.trim()
         val isBroadcast = cleanSid.isBlank() && cleanCid.isBlank() && cleanTid.isBlank()
-        val scopes = linkedSetOf("${ACADEMY_ID}_ADMIN")
+        val scopes = linkedSetOf("${cleanAcad}_ADMIN")
         if ("TEACHER" in rolesList) {
-            if (cleanTid.isNotBlank()) scopes.add("${ACADEMY_ID}_TEACHER_${sanitizeId(cleanTid)}")
-            if (cleanCid.isNotBlank()) scopes.add("${ACADEMY_ID}_TEACHER_CLASS_${sanitizeId(cleanCid)}")
-            if (isBroadcast) scopes.add("${ACADEMY_ID}_BROADCAST_TEACHER")
+            if (cleanTid.isNotBlank()) scopes.add("${cleanAcad}_TEACHER_${sanitizeId(cleanTid)}")
+            if (cleanCid.isNotBlank()) scopes.add("${cleanAcad}_TEACHER_CLASS_${sanitizeId(cleanCid)}")
+            if (isBroadcast) scopes.add("${cleanAcad}_BROADCAST_TEACHER")
         }
         if ("PARENT" in rolesList) {
-            if (cleanSid.isNotBlank()) scopes.add("${ACADEMY_ID}_STUDENT_${sanitizeId(cleanSid)}")
-            if (isBroadcast) scopes.add("${ACADEMY_ID}_BROADCAST_PARENT")
+            if (cleanSid.isNotBlank()) scopes.add("${cleanAcad}_STUDENT_${sanitizeId(cleanSid)}")
+            if (isBroadcast) scopes.add("${cleanAcad}_BROADCAST_PARENT")
         }
         return scopes.toList().take(10)
     }
@@ -928,8 +955,10 @@ object FirestoreCloudMappers {
         n: AcademyNotification,
         adminUid: String,
         actorUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> {
+        val cleanAcad = sanitizeId(academyId)
         val rolesList = n.targetRoles.split(",")
             .map { it.trim().uppercase(Locale.US) }
             .filter { it in listOf("ADMIN", "TEACHER", "PARENT") }
@@ -945,11 +974,12 @@ object FirestoreCloudMappers {
             rolesList = rolesList,
             targetStudentId = cleanSid,
             targetClassId = cleanCid,
-            targetTeacherId = cleanTid
+            targetTeacherId = cleanTid,
+            academyId = cleanAcad
         )
         return mapOf(
             "notificationId" to sanitizeId(n.id),
-            "academyId" to ACADEMY_ID,
+            "academyId" to cleanAcad,
             "adminUid" to adminUid,
             "title" to n.title.trim().take(150).ifBlank { "Academy Notification" },
             "message" to n.message.trim().take(600).ifBlank { "Update posted" },
@@ -1000,7 +1030,8 @@ object FirestoreCloudMappers {
     fun buildOnlineClassPayload(
         s: OnlineClassSession,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> {
         val sid = sanitizeId(s.id)
         val safeTitle = s.title.trim().take(150).let { if (it.length < 2) "Online Halaqah" else it }
@@ -1024,7 +1055,7 @@ object FirestoreCloudMappers {
         }
         return mapOf(
             "sessionId" to sid,
-            "academyId" to ACADEMY_ID,
+            "academyId" to sanitizeId(academyId),
             "adminUid" to adminUid,
             "title" to safeTitle,
             "classId" to sanitizeId(s.classId),
@@ -1067,11 +1098,12 @@ object FirestoreCloudMappers {
     fun buildClassroomRoomStatePayload(
         state: ClassroomRoomState,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> {
         return mapOf(
             "sessionId" to sanitizeId(state.sessionId),
-            "academyId" to ACADEMY_ID,
+            "academyId" to sanitizeId(academyId),
             "adminUid" to adminUid,
             "classId" to sanitizeId(state.classId),
             "sabaqTitle" to state.sabaqTitle.trim().take(160),
@@ -1105,7 +1137,8 @@ object FirestoreCloudMappers {
     fun buildClassroomParticipantPayload(
         p: ClassroomParticipant,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> {
         val safeRole = p.role.trim().uppercase(Locale.US).let {
             if (it in listOf("ADMIN", "TEACHER", "PARENT")) it else "PARENT"
@@ -1113,7 +1146,7 @@ object FirestoreCloudMappers {
         return mapOf(
             "participantUid" to sanitizeId(p.uid),
             "sessionId" to sanitizeId(p.sessionId),
-            "academyId" to ACADEMY_ID,
+            "academyId" to sanitizeId(academyId),
             "adminUid" to adminUid,
             "classId" to sanitizeId(p.classId),
             "displayName" to p.displayName.trim().take(120).ifBlank { "Member" },
@@ -1148,7 +1181,8 @@ object FirestoreCloudMappers {
 
     fun buildClassroomMessagePayload(
         m: ClassroomMessage,
-        adminUid: String
+        adminUid: String,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> {
         val safeRole = m.senderRole.trim().uppercase(Locale.US).let {
             if (it in listOf("ADMIN", "TEACHER", "PARENT")) it else "PARENT"
@@ -1156,7 +1190,7 @@ object FirestoreCloudMappers {
         return mapOf(
             "msgId" to sanitizeId(m.id),
             "sessionId" to sanitizeId(m.sessionId),
-            "academyId" to ACADEMY_ID,
+            "academyId" to sanitizeId(academyId),
             "adminUid" to adminUid,
             "classId" to sanitizeId(m.classId),
             "senderUid" to sanitizeId(m.senderUid),
@@ -1185,14 +1219,15 @@ object FirestoreCloudMappers {
 
     fun buildClassroomStrokePayload(
         st: ClassroomStroke,
-        adminUid: String
+        adminUid: String,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> {
         val safeColor = st.colorHex.trim().take(16).let { if (it.length < 4) "#FDE68A" else it }
         val safePoints = st.points.trim().take(3500).let { if (it.length < 3) "0,0" else it }
         return mapOf(
             "strokeId" to sanitizeId(st.id),
             "sessionId" to sanitizeId(st.sessionId),
-            "academyId" to ACADEMY_ID,
+            "academyId" to sanitizeId(academyId),
             "adminUid" to adminUid,
             "classId" to sanitizeId(st.classId),
             "authorUid" to sanitizeId(st.authorUid),
@@ -1223,7 +1258,8 @@ object FirestoreCloudMappers {
 
     fun buildClassroomSignalPayload(
         sig: ClassroomSignal,
-        adminUid: String
+        adminUid: String,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> {
         val safeType = sig.signalType.trim().uppercase(Locale.US).let {
             if (it in listOf("OFFER", "ANSWER", "ICE")) it else "OFFER"
@@ -1231,7 +1267,7 @@ object FirestoreCloudMappers {
         return mapOf(
             "signalId" to sanitizeId(sig.id),
             "sessionId" to sanitizeId(sig.sessionId),
-            "academyId" to ACADEMY_ID,
+            "academyId" to sanitizeId(academyId),
             "adminUid" to adminUid,
             "classId" to sanitizeId(sig.classId),
             "fromUid" to sanitizeId(sig.fromUid),
@@ -1266,7 +1302,8 @@ object FirestoreCloudMappers {
     fun buildHolidayPayload(
         h: AcademyHoliday,
         adminUid: String,
-        existingCreatedAt: Timestamp? = null
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
     ): Map<String, Any> {
         val hid = sanitizeId(h.id)
         val safeTitle = h.title.trim().take(150).let { if (it.length < 2) "Academy Holiday" else it }
@@ -1274,7 +1311,7 @@ object FirestoreCloudMappers {
         val safeDate = h.date.trim().take(25).let { if (it.length < 8) "2026-01-01" else it }
         return mapOf(
             "holidayId" to hid,
-            "academyId" to ACADEMY_ID,
+            "academyId" to sanitizeId(academyId),
             "adminUid" to adminUid,
             "date" to safeDate,
             "title" to safeTitle,
@@ -1282,6 +1319,273 @@ object FirestoreCloudMappers {
             "holidayType" to h.holidayType.name,
             "createdByName" to h.createdByName.trim().take(120),
             "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toAiQuizAttempt(): AiQuizAttempt? {
+        if (!exists()) return null
+        return AiQuizAttempt(
+            id = getString("attemptId") ?: id,
+            studentId = getString("studentId") ?: "",
+            studentName = getString("studentName") ?: "Student",
+            admissionNumber = getString("admissionNumber") ?: "HQA",
+            classId = getString("classId") ?: "",
+            className = getString("className") ?: "",
+            topic = getString("topic") ?: "",
+            difficulty = getString("difficulty") ?: "MEDIUM",
+            totalQuestions = (getLong("totalQuestions") ?: 5L).toInt(),
+            correctAnswers = (getLong("correctAnswers") ?: 0L).toInt(),
+            obtainedMarks = getDouble("obtainedMarks") ?: 0.0,
+            totalMarks = getDouble("totalMarks") ?: 50.0,
+            grade = getString("grade") ?: "D (Pass)",
+            quizTitle = getString("quizTitle") ?: "AI Islamic Quiz",
+            examId = getString("examId") ?: "none",
+            markId = getString("markId") ?: "none",
+            submittedByRole = getString("submittedByRole") ?: "PARENT",
+            submittedByName = getString("submittedByName") ?: "User",
+            submittedByUid = getString("submittedByUid") ?: "",
+            isGeneratedByAi = getBoolean("isGeneratedByAi") ?: true,
+            attemptedDate = getString("attemptedDate") ?: "",
+            createdAt = getEpochMillis("createdAt")
+        )
+    }
+
+    fun buildAiQuizAttemptPayload(
+        a: AiQuizAttempt,
+        adminUid: String,
+        academyId: String = ACADEMY_ID
+    ): Map<String, Any> {
+        val aid = sanitizeId(a.id)
+        val safeRole = a.submittedByRole.trim().uppercase(Locale.US).let {
+            if (it in listOf("ADMIN", "TEACHER", "PARENT")) it else "PARENT"
+        }
+        val safeDiff = a.difficulty.trim().uppercase(Locale.US).let {
+            if (it in listOf("EASY", "MEDIUM", "HARD")) it else "MEDIUM"
+        }
+        val safeTotalQ = a.totalQuestions.coerceIn(1, 20)
+        val safeCorrect = a.correctAnswers.coerceIn(0, safeTotalQ)
+        val safeTotalMarks = a.totalMarks.coerceIn(1.0, 1000.0)
+        val safeObtainedMarks = a.obtainedMarks.coerceIn(0.0, safeTotalMarks)
+        return mapOf(
+            "attemptId" to aid,
+            "academyId" to sanitizeId(academyId),
+            "adminUid" to adminUid,
+            "studentId" to sanitizeId(a.studentId),
+            "studentName" to a.studentName.trim().take(120).ifBlank { "Student" },
+            "admissionNumber" to a.admissionNumber.trim().take(40).ifBlank { "HQA" },
+            "classId" to sanitizeId(a.classId),
+            "className" to a.className.trim().take(120).ifBlank { "Class" },
+            "topic" to a.topic.trim().take(80).ifBlank { "Islamic Quiz" },
+            "difficulty" to safeDiff,
+            "totalQuestions" to safeTotalQ,
+            "correctAnswers" to safeCorrect,
+            "obtainedMarks" to safeObtainedMarks,
+            "totalMarks" to safeTotalMarks,
+            "grade" to a.grade.trim().take(40).ifBlank { "D (Pass)" },
+            "quizTitle" to a.quizTitle.trim().take(160).ifBlank { "AI Islamic Quiz" },
+            "examId" to sanitizeId(a.examId),
+            "markId" to sanitizeId(a.markId),
+            "submittedByRole" to safeRole,
+            "submittedByName" to a.submittedByName.trim().take(120).ifBlank { "User" },
+            "submittedByUid" to a.submittedByUid.trim().take(128).ifBlank { adminUid },
+            "isGeneratedByAi" to a.isGeneratedByAi,
+            "attemptedDate" to a.attemptedDate.trim().take(25).ifBlank { "2026-12-01" },
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun boardResultDocId(academyId: String, rollNumber: String): String {
+        val cleanAcad = sanitizeId(academyId)
+        val cleanRoll = sanitizeId(rollNumber.trim().uppercase(Locale.US))
+        return sanitizeId("res_${cleanAcad}_${cleanRoll}")
+    }
+
+    fun DocumentSnapshot.toBoardResultSummary(): BoardResultSummary? {
+        if (!exists()) return null
+        val jsonStr = getString("subjectEntriesJson") ?: "[]"
+        val entries = mutableListOf<BoardResultSubjectEntry>()
+        runCatching {
+            val arr = org.json.JSONArray(jsonStr)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                entries.add(
+                    BoardResultSubjectEntry(
+                        examId = obj.optString("examId"),
+                        examTitle = obj.optString("examTitle"),
+                        subjectName = obj.optString("subjectName"),
+                        examType = obj.optString("examType", "TEST"),
+                        examDate = obj.optString("examDate"),
+                        obtainedMarks = obj.optDouble("obtainedMarks", 0.0),
+                        totalMarks = obj.optDouble("totalMarks", 100.0),
+                        passingMarks = obj.optDouble("passingMarks", 40.0),
+                        grade = obj.optString("grade"),
+                        isAbsent = obj.optBoolean("isAbsent", false)
+                    )
+                )
+            }
+        }
+        return BoardResultSummary(
+            resultId = getString("resultId") ?: id,
+            academyId = getString("academyId") ?: ACADEMY_ID,
+            academyName = getString("academyName") ?: "Hafiz Quran Academy",
+            rollNumber = getString("rollNumber") ?: "",
+            studentId = getString("studentId") ?: "",
+            studentName = getString("studentName") ?: "",
+            guardianName = getString("guardianName") ?: "",
+            classId = getString("classId") ?: "",
+            className = getString("className") ?: "",
+            quranLevel = getString("quranLevel") ?: "",
+            academicTerm = getString("academicTerm") ?: "2026-2027",
+            totalObtained = getDouble("totalObtained") ?: 0.0,
+            totalMax = getDouble("totalMax") ?: 0.0,
+            percentage = getDouble("percentage") ?: 0.0,
+            overallGrade = getString("overallGrade") ?: "",
+            resultStatus = getString("resultStatus") ?: "PASS",
+            subjects = entries,
+            updatedAt = getEpochMillis("updatedAt")
+        )
+    }
+
+    fun buildBoardResultPayload(
+        summary: BoardResultSummary,
+        adminUid: String,
+        existingCreatedAt: Timestamp? = null
+    ): Map<String, Any> {
+        val cleanAcad = sanitizeId(summary.academyId.ifBlank { ACADEMY_ID })
+        val cleanRoll = summary.rollNumber.trim().uppercase(Locale.US).take(40).ifBlank { "HQA-0001" }
+        val docId = boardResultDocId(cleanAcad, cleanRoll)
+        val arr = org.json.JSONArray()
+        summary.subjects.take(80).forEach { s ->
+            arr.put(
+                org.json.JSONObject()
+                    .put("examId", s.examId.take(120))
+                    .put("examTitle", s.examTitle.take(120))
+                    .put("subjectName", s.subjectName.take(100))
+                    .put("examType", s.examType.take(30))
+                    .put("examDate", s.examDate.take(25))
+                    .put("obtainedMarks", s.obtainedMarks)
+                    .put("totalMarks", s.totalMarks)
+                    .put("passingMarks", s.passingMarks)
+                    .put("grade", s.grade.take(40))
+                    .put("isAbsent", s.isAbsent)
+            )
+        }
+        val safeJson = arr.toString().take(12000)
+        return mapOf(
+            "resultId" to docId,
+            "academyId" to cleanAcad,
+            "adminUid" to adminUid,
+            "academyName" to summary.academyName.trim().take(120).ifBlank { "Hafiz Quran Academy" },
+            "rollNumber" to cleanRoll,
+            "studentId" to sanitizeId(summary.studentId),
+            "studentName" to summary.studentName.trim().take(120).ifBlank { "Student" },
+            "guardianName" to summary.guardianName.trim().take(120).ifBlank { "Guardian" },
+            "classId" to sanitizeId(summary.classId.ifBlank { "unassigned_class" }),
+            "className" to summary.className.trim().take(120).ifBlank { "Halaqah" },
+            "quranLevel" to summary.quranLevel.trim().take(120).ifBlank { "Hifz" },
+            "academicTerm" to summary.academicTerm.trim().take(40).ifBlank { "2026-2027" },
+            "totalObtained" to summary.totalObtained.coerceIn(0.0, 50000.0),
+            "totalMax" to summary.totalMax.coerceIn(0.0, 50000.0),
+            "percentage" to summary.percentage.coerceIn(0.0, 100.0),
+            "overallGrade" to summary.overallGrade.trim().take(40).ifBlank { "D (Pass)" },
+            "resultStatus" to summary.resultStatus.trim().uppercase(Locale.US).take(30).ifBlank { "PASS" },
+            "subjectEntriesJson" to safeJson,
+            "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toAcademySettings(): AcademySettings? {
+        if (!exists()) return null
+        val docAcademyId = getString("academyId") ?: id
+        val isMainHqa = docAcademyId == ACADEMY_ID
+        val defaults = AcademySettings()
+        val acadName = getString("academyName")?.takeIf { it.isNotBlank() }
+            ?: if (isMainHqa) defaults.academyName else "My Quran Academy"
+        val epNum = getString("easyPaisaNumber")?.takeIf { it.isNotBlank() }
+            ?: if (isMainHqa) defaults.easyPaisaNumber else "Not Set"
+        val jcNum = getString("jazzCashNumber")?.takeIf { it.isNotBlank() }
+            ?: if (isMainHqa) defaults.jazzCashNumber else "Not Set"
+        val accountTitle = getString("onlineAccountTitle")?.takeIf { it.isNotBlank() }
+            ?: if (isMainHqa) defaults.onlineAccountTitle else acadName
+        val iban = getString("easyPaisaIban")?.takeIf { it.isNotBlank() }
+            ?: if (isMainHqa) defaults.easyPaisaIban else "PK00HQA0000000000000000"
+        val raastPayload = getString("easyPaisaRaastQrPayload")?.takeIf { it.isNotBlank() }
+            ?: if (isMainHqa) defaults.easyPaisaRaastQrPayload else ""
+        val tagline = getString("tagline")
+            ?: if (isMainHqa) defaults.tagline else "Excellence in Quran Memorization, Tajweed & Tarbiyah"
+        val phone = getString("phone")
+            ?: if (isMainHqa) defaults.phone else listOf(epNum, jcNum).filter { it.isNotBlank() && it != "Not Set" }.distinct().joinToString(" / ")
+        val email = getString("email")
+            ?: if (isMainHqa) defaults.email else ""
+        val address = getString("address")
+            ?: if (isMainHqa) defaults.address else ""
+        val bankTitle = getString("bankAccountTitle")?.takeIf { it.isNotBlank() }
+            ?: if (isMainHqa) defaults.bankAccountTitle else accountTitle
+        val bankName = getString("bankName")?.takeIf { it.isNotBlank() }
+            ?: if (isMainHqa) defaults.bankName else "EasyPaisa / JazzCash / Bank"
+        val derivedBankAcc = buildString {
+            if (epNum.isNotBlank() && epNum != "Not Set") append("EP: $epNum")
+            if (jcNum.isNotBlank() && jcNum != "Not Set") {
+                if (isNotEmpty()) append(" | ")
+                append("JC: $jcNum")
+            }
+        }
+        val bankAccNum = getString("bankAccountNumber")?.takeIf { it.isNotBlank() }
+            ?: if (isMainHqa) defaults.bankAccountNumber else derivedBankAcc
+        val payInstr = getString("paymentInstructions")?.takeIf { it.isNotBlank() }
+            ?: if (isMainHqa) defaults.paymentInstructions
+            else "Transfer fee to $acadName ($accountTitle) via EasyPaisa ($epNum), JazzCash ($jcNum), or Bank Transfer."
+        val signatory = getString("authorizedSignatory")?.takeIf { it.isNotBlank() }
+            ?: defaults.authorizedSignatory
+
+        return AcademySettings(
+            academyName = acadName,
+            tagline = tagline,
+            phone = phone,
+            email = email,
+            address = address,
+            currencyCode = "PKR",
+            jazzCashNumber = jcNum,
+            easyPaisaNumber = epNum,
+            easyPaisaIban = iban,
+            easyPaisaRaastQrPayload = raastPayload,
+            onlineAccountTitle = accountTitle,
+            bankAccountTitle = bankTitle,
+            bankName = bankName,
+            bankAccountNumber = bankAccNum,
+            paymentInstructions = payInstr,
+            authorizedSignatory = signatory
+        )
+    }
+
+    fun buildAcademySettingsUpdatePayload(
+        settings: AcademySettings,
+        computedRaastPayload: String
+    ): Map<String, Any> {
+        val cleanName = settings.academyName.trim().take(120).ifBlank { "My Quran Academy" }
+        val cleanEp = settings.easyPaisaNumber.trim().take(30).ifBlank { "Not Set" }
+        val cleanJc = settings.jazzCashNumber.trim().take(30).ifBlank { "Not Set" }
+        val cleanTitle = settings.onlineAccountTitle.trim().take(120).ifBlank { cleanName }
+        val cleanIban = settings.easyPaisaIban.trim().uppercase(Locale.US).take(40).ifBlank { "PK00HQA0000000000000000" }
+        return mapOf(
+            "academyName" to cleanName,
+            "easyPaisaNumber" to cleanEp,
+            "jazzCashNumber" to cleanJc,
+            "onlineAccountTitle" to cleanTitle,
+            "easyPaisaIban" to cleanIban,
+            "tagline" to settings.tagline.trim().take(200),
+            "phone" to settings.phone.trim().take(40),
+            "email" to settings.email.trim().take(120),
+            "address" to settings.address.trim().take(250),
+            "bankAccountTitle" to settings.bankAccountTitle.trim().take(140),
+            "bankName" to settings.bankName.trim().take(120),
+            "bankAccountNumber" to settings.bankAccountNumber.trim().take(120),
+            "paymentInstructions" to settings.paymentInstructions.trim().take(500),
+            "authorizedSignatory" to settings.authorizedSignatory.trim().take(120),
+            "easyPaisaRaastQrPayload" to computedRaastPayload.trim().take(500),
             "updatedAt" to FieldValue.serverTimestamp()
         )
     }

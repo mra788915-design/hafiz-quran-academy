@@ -45,10 +45,19 @@ object ChallanPdfGenerator {
     fun renderThreeCopyChallanBitmap(
         challan: FeeChallan,
         settings: AcademySettings = AcademySettings(),
-        context: Context? = null
+        context: Context? = null,
+        scale: Float = 1f
     ): Bitmap {
-        val bitmap = Bitmap.createBitmap(PAGE_WIDTH, PAGE_HEIGHT, Bitmap.Config.ARGB_8888)
+        val safeScale = scale.coerceIn(1f, 4f)
+        val bitmap = Bitmap.createBitmap(
+            (PAGE_WIDTH * safeScale).toInt(),
+            (PAGE_HEIGHT * safeScale).toInt(),
+            Bitmap.Config.ARGB_8888
+        )
         val canvas = Canvas(bitmap)
+        if (safeScale != 1f) {
+            canvas.scale(safeScale, safeScale)
+        }
         renderThreeCopyChallanCanvas(canvas, challan, settings, context)
         return bitmap
     }
@@ -63,6 +72,8 @@ object ChallanPdfGenerator {
 
         // Official SBP Raast / EasyPaisa QR payload (03493895409 - MUHAMMAD RIZWAN)
         val officialQrPayload = QrCodeGenerator.buildEasyPaisaPayload(challan, settings)
+        // Dedicated Student Verification QR payload (Student Name, Roll No., Challan #, Class, Payable & Due)
+        val studentInfoQrPayload = QrCodeGenerator.buildChallanInfoQrPayload(challan, settings)
 
         val copyTitles = listOf("STUDENT COPY", "OFFICE COPY", "ACADEMY COPY")
         val copyWidth = 260
@@ -84,6 +95,7 @@ object ChallanPdfGenerator {
                 challan = challan,
                 settings = settings,
                 officialQrPayload = officialQrPayload,
+                studentInfoQrPayload = studentInfoQrPayload,
                 paints = copyPaints
             )
 
@@ -104,6 +116,7 @@ object ChallanPdfGenerator {
         challan: FeeChallan,
         settings: AcademySettings,
         officialQrPayload: String,
+        studentInfoQrPayload: String,
         paints: SetupPaints
     ) {
         val right = left + width
@@ -119,9 +132,18 @@ object ChallanPdfGenerator {
         canvas.drawRect(left, 48f, right, 64f, paints.headerBgPaint)
 
         // Academy Title
-        canvas.drawText(settings.academyName.uppercase(Locale.US), left + width / 2f, 32f, paints.titlePaint)
-        canvas.drawText("حفظ قرآن اکیڈمی • " + settings.tagline, left + width / 2f, 44f, paints.subtitlePaint)
-        canvas.drawText("EasyPaisa: ${settings.easyPaisaNumber} • JazzCash: ${settings.jazzCashNumber}", left + width / 2f, 56f, paints.contactPaint)
+        val shortAcademyTitle = settings.academyName.uppercase(Locale.US).let {
+            if (it.length > 30) it.take(28) + ".." else it
+        }
+        val shortTagline = ("حفظ قرآن اکیڈمی • " + settings.tagline).let {
+            if (it.length > 44) it.take(42) + ".." else it
+        }
+        val contactSummary = "EP: ${settings.easyPaisaNumber} • JC: ${settings.jazzCashNumber}".let {
+            if (it.length > 44) it.take(42) + ".." else it
+        }
+        canvas.drawText(shortAcademyTitle, left + width / 2f, 32f, paints.titlePaint)
+        canvas.drawText(shortTagline, left + width / 2f, 44f, paints.subtitlePaint)
+        canvas.drawText(contactSummary, left + width / 2f, 56f, paints.contactPaint)
 
         // Copy Title Banner (68..84)
         val bannerRect = RectF(left + 16f, 68f, right - 16f, 84f)
@@ -205,9 +227,9 @@ object ChallanPdfGenerator {
         y += 12f
         drawRow(canvas, "Remaining Due (${challan.status.name}):", "Rs. ${formatter.format(challan.remainingBalance)}", left, right, padding, y, paints, isBold = true)
 
-        // --- OFFICIAL EASYPAISA / RAAST QR & ACCOUNT DETAILS SECTION ---
+        // --- OFFICIAL EASYPAISA / RAAST QR + STUDENT VERIFICATION QR SECTION ---
         val qrBoxTop = maxOf(y + 10f, 326f)
-        val qrBoxBottom = 532f
+        val qrBoxBottom = 536f
         val qrBoxRect = RectF(left + padding, qrBoxTop, right - padding, qrBoxBottom)
         canvas.drawRoundRect(qrBoxRect, 5f, 5f, paints.qrSectionBgPaint)
         canvas.drawRoundRect(qrBoxRect, 5f, 5f, paints.qrSectionBorderPaint)
@@ -216,17 +238,17 @@ object ChallanPdfGenerator {
         val qrHeaderRect = RectF(left + padding, qrBoxTop, right - padding, qrBoxTop + 15f)
         canvas.drawRoundRect(qrHeaderRect, 5f, 5f, paints.headerBgPaint)
         canvas.drawRect(left + padding, qrBoxTop + 8f, right - padding, qrBoxTop + 15f, paints.headerBgPaint)
-        canvas.drawText("ONLINE PAYMENT • SCAN OFFICIAL QR CODE", left + width / 2f, qrBoxTop + 10.5f, paints.qrBannerTitlePaint)
+        canvas.drawText("PAYMENT QR • STUDENT CHALLAN VERIFICATION", left + width / 2f, qrBoxTop + 10.5f, paints.qrBannerTitlePaint)
 
         // Sub-caption
         canvas.drawText(
-            "Scan via EasyPaisa, JazzCash (Raast), or Any Banking App",
+            "Pay via EasyPaisa/JazzCash/Bank • Right QR Shows Student Name & Roll No.",
             left + width / 2f,
             qrBoxTop + 25f,
             paints.qrSubtitlePaint
         )
 
-        // Left Half: Large Official EasyPaisa / Raast QR Code (104 x 104 pt)
+        // Left Half: Large Official EasyPaisa / Raast QR Code (104 x 104 pt — fixed for bank scanning)
         val qrSize = 104f
         val qrLeft = left + padding + 6f
         val qrTop = qrBoxTop + 32f
@@ -236,8 +258,11 @@ object ChallanPdfGenerator {
         QrCodeGenerator.drawQrVector(canvas, officialQrPayload, qrRect)
         canvas.drawRect(qrRect, paints.qrBorderPaint)
 
+        val shortAccountTitle = settings.onlineAccountTitle.trim().ifBlank { settings.academyName }.let {
+            if (it.length > 22) it.take(20) + ".." else it
+        }
         canvas.drawText(
-            settings.onlineAccountTitle,
+            shortAccountTitle,
             qrCenterX,
             qrTop + qrSize + 9.5f,
             paints.qrCaptionPaint
@@ -245,7 +270,7 @@ object ChallanPdfGenerator {
         val qrSubLabel = if (challan.remainingBalance > 0.0) {
             "Scan & Enter: Rs. ${formatter.format(challan.remainingBalance)}"
         } else {
-            "EasyPaisa / Raast QR"
+            "Payment / Raast QR"
         }
         canvas.drawText(
             qrSubLabel,
@@ -253,52 +278,85 @@ object ChallanPdfGenerator {
             qrTop + qrSize + 18f,
             paints.payableQrSubCaptionPaint
         )
+        canvas.drawText(
+            "Student: ${shortStudent.take(18)}",
+            qrCenterX,
+            qrTop + qrSize + 27f,
+            paints.qrSmallSubCaptionPaint
+        )
 
-        // Right Half: EasyPaisa & JazzCash Account Numbers
+        // Right Half: Compact Account Numbers + Dedicated Student & Roll No. Verification QR
         val detailsLeft = qrLeft + qrSize + 8f
         val detailsRight = right - padding - 5f
         val detailsCenterX = (detailsLeft + detailsRight) / 2f
 
         // 1. EasyPaisa Account Block
-        val epPillTop = qrTop + 2f
-        val epPill = RectF(detailsLeft + 4f, epPillTop, detailsRight - 4f, epPillTop + 13f)
+        val epPillTop = qrTop - 1f
+        val epPill = RectF(detailsLeft + 4f, epPillTop, detailsRight - 4f, epPillTop + 11f)
         canvas.drawRoundRect(epPill, 3f, 3f, paints.easyPaisaBadgePaint)
-        canvas.drawText("EASYPAISA (QR)", detailsCenterX, epPillTop + 9.5f, paints.walletBadgeTextPaint)
+        canvas.drawText("EASYPAISA", detailsCenterX, epPillTop + 8f, paints.walletBadgeTextPaint)
 
-        canvas.drawText(settings.easyPaisaNumber, detailsCenterX, epPillTop + 24f, paints.accountNumberPaint)
-        canvas.drawText("Title: ${settings.onlineAccountTitle}", detailsCenterX, epPillTop + 34f, paints.qrSmallSubCaptionPaint)
+        canvas.drawText(settings.easyPaisaNumber.take(16), detailsCenterX, epPillTop + 19f, paints.accountNumberCompactPaint)
+        canvas.drawText("Title: ${shortAccountTitle.take(18)}", detailsCenterX, epPillTop + 27.5f, paints.qrSmallSubCaptionPaint)
 
         // Divider between EasyPaisa and JazzCash
-        val midDivY = epPillTop + 42f
+        val midDivY = epPillTop + 31.5f
         canvas.drawLine(detailsLeft + 4f, midDivY, detailsRight - 4f, midDivY, paints.dividerPaint)
 
         // 2. JazzCash Account Block
-        val jcPillTop = midDivY + 7f
-        val jcPill = RectF(detailsLeft + 4f, jcPillTop, detailsRight - 4f, jcPillTop + 13f)
+        val jcPillTop = midDivY + 3.5f
+        val jcPill = RectF(detailsLeft + 4f, jcPillTop, detailsRight - 4f, jcPillTop + 11f)
         canvas.drawRoundRect(jcPill, 3f, 3f, paints.jazzCashBadgePaint)
-        canvas.drawText("JAZZCASH A/C", detailsCenterX, jcPillTop + 9.5f, paints.walletBadgeTextPaint)
+        canvas.drawText("JAZZCASH", detailsCenterX, jcPillTop + 8f, paints.walletBadgeTextPaint)
 
-        canvas.drawText(settings.jazzCashNumber, detailsCenterX, jcPillTop + 24f, paints.accountNumberPaint)
-        canvas.drawText("Send Money / Raast ID", detailsCenterX, jcPillTop + 34f, paints.qrSmallSubCaptionPaint)
-
-        // Amount Reminder
+        canvas.drawText(settings.jazzCashNumber.take(16), detailsCenterX, jcPillTop + 19f, paints.accountNumberCompactPaint)
         canvas.drawText(
             "Pay: Rs. ${formatter.format(challan.remainingBalance)}",
             detailsCenterX,
-            jcPillTop + 49f,
+            jcPillTop + 28f,
             paints.payableRightMiniPaint
         )
 
-        val footerNoteY = qrBoxBottom - 6.5f
+        // Divider above Student Info QR
+        val infoQrDivY = jcPillTop + 31f
+        canvas.drawLine(detailsLeft + 4f, infoQrDivY, detailsRight - 4f, infoQrDivY, paints.dividerPaint)
+
+        // 3. Student Name & Roll No. Verification QR Code (scannable with any phone camera)
         canvas.drawText(
-            "Keep TID after transfer • Challan #${challan.challanNumber}",
+            "SCAN: NAME & ROLL NO.",
+            detailsCenterX,
+            infoQrDivY + 7f,
+            paints.qrCaptionMiniPaint
+        )
+        val infoQrSize = 78f
+        val infoQrTop = infoQrDivY + 9.5f
+        val infoQrLeft = detailsCenterX - infoQrSize / 2f
+        val infoQrRect = RectF(infoQrLeft, infoQrTop, infoQrLeft + infoQrSize, infoQrTop + infoQrSize)
+        QrCodeGenerator.drawQrVector(
+            canvas = canvas,
+            content = studentInfoQrPayload,
+            bounds = infoQrRect,
+            quietZoneModules = 2
+        )
+
+        val rollCaption = challan.admissionNumber.ifBlank { challan.challanNumber }
+        canvas.drawText(
+            "Roll: $rollCaption",
+            detailsCenterX,
+            infoQrTop + infoQrSize + 8f,
+            paints.payableQrSubCaptionPaint
+        )
+
+        val footerNoteY = qrBoxBottom - 5f
+        canvas.drawText(
+            "Keep TID after transfer • #${challan.challanNumber}",
             left + width / 2f,
             footerNoteY,
             paints.smallCenteredPaint
         )
 
-        // Signature Lines (556f)
-        val sigY = 556f
+        // Signature Lines (558f)
+        val sigY = 558f
         canvas.drawLine(left + padding + 8f, sigY, left + padding + 82f, sigY, paints.signatureLinePaint)
         canvas.drawText("Depositor / TID", left + padding + 45f, sigY + 10f, paints.signLabel)
 
@@ -529,9 +587,23 @@ object ChallanPdfGenerator {
             textAlign = Paint.Align.CENTER
             isAntiAlias = true
         }
+        val accountNumberCompactPaint = Paint().apply {
+            color = Color.BLACK
+            textSize = 7.6f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+            isAntiAlias = true
+        }
+        val qrCaptionMiniPaint = Paint().apply {
+            color = Color.parseColor("#0F6841")
+            textSize = 5.4f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+            isAntiAlias = true
+        }
         val payableRightMiniPaint = Paint().apply {
             color = Color.parseColor("#0F6841")
-            textSize = 7.0f
+            textSize = 6.7f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
             isAntiAlias = true

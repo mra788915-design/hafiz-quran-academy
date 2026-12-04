@@ -1,5 +1,10 @@
 package com.example.ui.admin
 
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -21,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.models.*
 import com.example.ui.AcademyViewModel
 import com.example.ui.components.AnimatedPillTabRow
+import com.example.ui.components.ChallanQrScanResultCard
 import com.example.ui.components.ChallanStatusBadge
 import com.example.ui.components.EmptyPlaceholderCard
 import com.example.ui.components.OnlinePaymentQrDialog
@@ -28,7 +34,13 @@ import com.example.ui.components.PortalTabSpec
 import com.example.ui.components.PremiumGradientHeroCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.GoldChampagne
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveAccentInk
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
 import com.example.util.ChallanPdfGenerator
+import com.example.util.ChallanQrScanInfo
+import com.example.util.QrCodeGenerator
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -43,7 +55,7 @@ fun FeeChallanManagementScreen(
     val payments by viewModel.payments.collectAsState(initial = emptyList())
     val students by viewModel.activeStudents.collectAsState(initial = emptyList())
     val classes by viewModel.classes.collectAsState(initial = emptyList())
-    val settings = viewModel.repository.settings
+    val settings by viewModel.academySettings.collectAsState()
 
     var selectedTab by remember { mutableStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -51,6 +63,29 @@ fun FeeChallanManagementScreen(
 
     var showBulkDialog by remember { mutableStateOf(false) }
     var showSingleDialog by remember { mutableStateOf(false) }
+    var showPaymentSettingsDialog by remember { mutableStateOf(false) }
+    var scannedQrInfo by remember { mutableStateOf<ChallanQrScanInfo?>(null) }
+    var scanQrError by remember { mutableStateOf<String?>(null) }
+
+    val qrVerifyLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val decoded = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)?.let { QrCodeGenerator.decodeQrFromBitmap(it) }
+                }
+            }.getOrNull()
+            if (decoded.isNullOrBlank()) {
+                scannedQrInfo = null
+                scanQrError = "Could not detect a QR code in the selected image. Try zooming or cropping to the QR square."
+            } else {
+                scanQrError = null
+                scannedQrInfo = QrCodeGenerator.parseChallanQrDetails(decoded)
+            }
+        }
+    }
+
     var challanToPay by remember { mutableStateOf<FeeChallan?>(null) }
     var challanForQrModal by remember { mutableStateOf<FeeChallan?>(null) }
     var editingChallan by remember { mutableStateOf<FeeChallan?>(null) }
@@ -167,14 +202,69 @@ fun FeeChallanManagementScreen(
                     HorizontalDivider(color = Color.White.copy(alpha = 0.16f))
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Online QR • JazzCash: ${settings.jazzCashNumber} | EasyPaisa: ${settings.easyPaisaNumber}",
+                        text = "JazzCash: ${settings.jazzCashNumber} • EasyPaisa: ${settings.easyPaisaNumber}" +
+                            if (settings.bankName.isNotBlank() && settings.bankAccountNumber.isNotBlank()) " • ${settings.bankName}" else "",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             color = Color.White.copy(alpha = 0.92f)
                         )
                     )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showPaymentSettingsDialog = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .testTag("challan_edit_payment_settings_btn")
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Payment Setup", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                qrVerifyLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .testTag("challan_verify_qr_btn")
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Scan QR Photo", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
+            }
+
+            if (scanQrError != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = scanQrError!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            scannedQrInfo?.let { info ->
+                Spacer(modifier = Modifier.height(8.dp))
+                ChallanQrScanResultCard(
+                    info = info,
+                    onClear = { scannedQrInfo = null }
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -316,11 +406,22 @@ fun FeeChallanManagementScreen(
     if (showBulkDialog) {
         BulkChallanDialog(
             classes = classes,
+            settings = settings,
             onDismiss = { showBulkDialog = false },
             onGenerate = { classId, month, year, dueDate ->
                 viewModel.generateBulkChallans(classId, month, year, dueDate) {
                     showBulkDialog = false
                 }
+            }
+        )
+    }
+
+    if (showPaymentSettingsDialog) {
+        AcademyPaymentSettingsDialog(
+            initialSettings = settings,
+            onDismiss = { showPaymentSettingsDialog = false },
+            onSave = { updated, onDone ->
+                viewModel.saveAcademySettings(updated, onDone)
             }
         )
     }
@@ -478,7 +579,7 @@ fun ChallanCardItem(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Challan #${challan.challanNumber} • ${challan.billingMonth} ${challan.billingYear}",
+                        text = "Roll No: ${challan.admissionNumber} • #${challan.challanNumber} • ${challan.billingMonth} ${challan.billingYear}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -490,12 +591,15 @@ fun ChallanCardItem(
             HorizontalDivider()
             Spacer(modifier = Modifier.height(10.dp))
 
+            val isDark = LocalIsDarkTheme.current
+            val dueInk = adaptiveAccentInk(isDark, Color(0xFFC62828), Color(0xFFFCA5A5))
+            val paidInk = adaptiveAccentInk(isDark, Color(0xFF15803D), Color(0xFF6EE7B7))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Due Date: ${challan.dueDate}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFC62828))
+                    Text("Due Date: ${challan.dueDate}", style = MaterialTheme.typography.bodySmall, color = dueInk)
                     if (challan.fsAssistanceAmount > 0) {
                         Text(
                             "FS Sabilillah: -Rs. ${formatter.format(challan.fsAssistanceAmount)}",
@@ -507,7 +611,7 @@ fun ChallanCardItem(
                         Text(
                             "Ref: ${challan.transactionRef} (${challan.paymentMethod})",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF15803D)
+                            color = paidInk
                         )
                     }
                 }
@@ -519,12 +623,12 @@ fun ChallanCardItem(
                     if (challan.remainingBalance > 0) {
                         Text(
                             text = "Due: Rs. ${formatter.format(challan.remainingBalance)}",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = Color(0xFFDC2626))
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = dueInk)
                         )
                     } else {
                         Text(
                             text = "Fully Paid",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = Color(0xFF15803D))
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = paidInk)
                         )
                     }
                 }
@@ -631,10 +735,11 @@ fun PaymentReceiptCardItem(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
+                val isDark = LocalIsDarkTheme.current
                 StatusBadge(
                     "Rs. ${formatter.format(payment.amount)}",
-                    Color(0xFFD1E7DD),
-                    Color(0xFF0F5132)
+                    adaptiveSuccessBg(isDark),
+                    adaptiveSuccessFg(isDark)
                 )
             }
 

@@ -26,9 +26,12 @@ import com.example.data.models.*
         ExamMarkRecord::class,
         AcademyNotification::class,
         OnlineClassSession::class,
-        AcademyHoliday::class
+        AcademyHoliday::class,
+        CachedAiQuiz::class,
+        AiQuizAttempt::class,
+        PendingSyncEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AcademyDatabase : RoomDatabase() {
@@ -52,6 +55,9 @@ abstract class AcademyDatabase : RoomDatabase() {
     abstract fun holidayDao(): HolidayDao
     abstract fun userDao(): UserDao
     abstract fun syncCleanupDao(): SyncCleanupDao
+    abstract fun cachedAiQuizDao(): CachedAiQuizDao
+    abstract fun aiQuizAttemptDao(): AiQuizAttemptDao
+    abstract fun pendingSyncDao(): PendingSyncDao
 
     companion object {
         @Volatile

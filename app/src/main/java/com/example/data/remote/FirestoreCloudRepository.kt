@@ -11,8 +11,11 @@ import com.example.data.remote.FirestoreCloudMappers.toAcademyClass
 import com.example.data.remote.FirestoreCloudMappers.toAcademyExam
 import com.example.data.remote.FirestoreCloudMappers.toAcademyHoliday
 import com.example.data.remote.FirestoreCloudMappers.toAcademyNotification
+import com.example.data.remote.FirestoreCloudMappers.toAcademySettings
+import com.example.data.remote.FirestoreCloudMappers.toAiQuizAttempt
 import com.example.data.remote.FirestoreCloudMappers.toAnnouncement
 import com.example.data.remote.FirestoreCloudMappers.toAttendanceRecord
+import com.example.data.remote.FirestoreCloudMappers.toBoardResultSummary
 import com.example.data.remote.FirestoreCloudMappers.toCloudUserProfile
 import com.example.data.remote.FirestoreCloudMappers.toExamMarkRecord
 import com.example.data.remote.FirestoreCloudMappers.toFeeChallan
@@ -26,9 +29,13 @@ import com.example.data.remote.FirestoreCloudMappers.toQuranProgressRecord
 import com.example.data.remote.FirestoreCloudMappers.toStudent
 import com.example.data.remote.FirestoreCloudMappers.toTeacher
 import com.example.data.remote.FirestoreCloudMappers.toUserAccount
+import com.example.util.QrCodeGenerator
+import androidx.room.withTransaction
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
@@ -39,6 +46,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -47,11 +56,85 @@ import java.util.UUID
 
 class FirestoreCloudRepository(private val db: FirebaseFirestore) {
 
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    @Volatile
+    var currentAcademyId: String = ACADEMY_ID
+        private set
+
+    constructor(context: Context) : this(getConfiguredFirestore(context))
+
+    private fun isOwnerBootstrapEmail(email: String?): Boolean =
+        email?.trim()?.equals("mra788915@gmail.com", ignoreCase = true) == true
+
+    private fun ownAcademyIdForUid(uid: String): String =
+        sanitizeId("acad_${sanitizeId(uid)}")
+
+    private fun adminVaultDocId(academyId: String): String =
+        if (academyId == ACADEMY_ID) "acc_admin_main" else sanitizeId("acc_admin_${sanitizeId(academyId)}")
+
+    companion object {
+        fun getConfiguredFirestore(context: Context): FirebaseFirestore {
+            val appContext = context.applicationContext
+            val databaseId = appContext.getString(R.string.firestore_database_id)
+            val firestore = FirebaseFirestore.getInstance(databaseId)
+            runCatching {
+                val settings = FirebaseFirestoreSettings.Builder()
+                    .setLocalCacheSettings(
+                        PersistentCacheSettings.newBuilder()
+                            .setSizeBytes(100L * 1024L * 1024L)
+                            .build()
+                    )
+                    .build()
+                firestore.firestoreSettings = settings
+            }
+            return firestore
+        }
+    }
+
+    private suspend fun <T> replaceTablePreservingPending(
+        localDb: AcademyDatabase,
+        entityType: String,
+        idOf: (T) -> String,
+        fetchLocalExisting: suspend () -> List<T>,
+        clearAll: suspend () -> Unit,
+        insertAll: suspend (List<T>) -> Unit,
+        cloudItems: List<T>
+    ) {
+        val pendingOps = localDb.pendingSyncDao().getAllPendingOps()
+            .filter { it.entityType == entityType }
+        val pendingDeleteIds = pendingOps.filter { it.operation == "DELETE" }.map { it.entityId }.toSet()
+        val pendingUpsertIds = pendingOps.filter { it.operation == "UPSERT" }.map { it.entityId }.toSet()
+
+        val preservedLocalUpserts = if (pendingUpsertIds.isNotEmpty()) {
+            fetchLocalExisting().filter { idOf(it) in pendingUpsertIds }
+        } else emptyList()
+
+        val filteredCloud = cloudItems.filter { item ->
+            val id = idOf(item)
+            id !in pendingDeleteIds && id !in pendingUpsertIds
+        }
+        val merged = filteredCloud + preservedLocalUpserts
+        localDb.withTransaction {
+            clearAll()
+            if (merged.isNotEmpty()) {
+                insertAll(merged)
+            }
+        }
+    }
+
+    private suspend fun <T> upsertPreservingPending(
+        localDb: AcademyDatabase,
+        entityType: String,
+        idOf: (T) -> String,
+        insertAll: suspend (List<T>) -> Unit,
+        cloudItems: List<T>
+    ) {
+        if (cloudItems.isEmpty()) return
+        val pendingIds = localDb.pendingSyncDao().getPendingIdsByType(entityType).toSet()
+        val filtered = cloudItems.filter { idOf(it) !in pendingIds }
+        if (filtered.isNotEmpty()) {
+            insertAll(filtered)
+        }
+    }
 
     // --- 1. Authentication, Role Ticket Claiming & Cloud Bootstrap ---
 
@@ -64,36 +147,38 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
     ): Result<CloudUserProfile> {
         val cleanUser = usernameInput.trim()
         val cleanPass = passwordInput.trim()
-        if (cleanUser.isBlank() || cleanPass.isBlank()) {
+        if (cleanUser.isBlank() || passwordInput.isBlank()) {
             return Result.failure(IllegalArgumentException("Please enter your assigned username and password."))
         }
 
-        val ticketHash = FirestoreCloudMappers.computeTicketHash(cleanUser, cleanPass)
-        val ticketPath = "auth_tickets/$ticketHash"
+        val plainTicketHash = FirestoreCloudMappers.computeTicketHash(cleanUser, cleanPass)
+        val ownAcademyId = ownAcademyIdForUid(uid)
         try {
-            val ticketSnap = db.collection("auth_tickets").document(ticketHash).get().await()
+            // 1. Admin Portal Login: Strictly isolate each Google account to its own Academy
+            //    (Owner email / hqa_main.adminUid -> hqa_main; any other Google user -> empty acad_<uid>)
+            if (requiredRole == UserRole.ADMIN) {
+                val mainAcademySnap = runCatching {
+                    db.collection("academies").document(ACADEMY_ID).get().await()
+                }.getOrNull()
+                val mainAdminUid = mainAcademySnap?.getString("adminUid")?.trim().orEmpty()
+                val isPrimaryHqaOwner = isOwnerBootstrapEmail(email) ||
+                    (mainAdminUid.isNotBlank() && mainAdminUid == uid)
 
-            // Fresh cloud database bootstrap OR self-healing recovery when Admin ticket was orphaned
-            if (!ticketSnap.exists()) {
-                val isBootstrapAdmin = cleanUser.equals("admin", ignoreCase = true) && cleanPass == "Admin@123"
-                val isVerifiedAdminEmail = email?.equals("mra788915@gmail.com", ignoreCase = true) == true
-                if (requiredRole == null || requiredRole == UserRole.ADMIN) {
-                    val academySnap = runCatching {
-                        db.collection("academies").document(ACADEMY_ID).get().await()
-                    }.getOrNull()
-
-                    if (academySnap == null || !academySnap.exists()) {
-                        if (isBootstrapAdmin || isVerifiedAdminEmail) {
+                if (isPrimaryHqaOwner) {
+                    val isBootstrapDefault = cleanUser.equals("admin", ignoreCase = true) && cleanPass == "Admin@123"
+                    if (mainAcademySnap == null || !mainAcademySnap.exists()) {
+                        if (isBootstrapDefault || isOwnerBootstrapEmail(email)) {
+                            currentAcademyId = ACADEMY_ID
                             val profile = CloudUserProfile(
                                 userId = uid,
                                 displayName = "Nazim-e-Aala (Admin)",
                                 role = UserRole.ADMIN,
-                                ticketHash = ticketHash,
+                                ticketHash = plainTicketHash,
                                 academyId = ACADEMY_ID
                             )
                             writeUserSessionDocument(profile)
                             FirestoreAcademySeeder.bootstrapAcademyWithInitialData(db, uid)
-                            if (!isBootstrapAdmin && cleanUser.length >= 3 && cleanPass.length >= 4) {
+                            if (!isBootstrapDefault && cleanUser.length >= 3 && cleanPass.length >= 4) {
                                 val customAdmin = UserAccount(
                                     id = "acc_admin_main",
                                     name = "Nazim-e-Aala (Admin)",
@@ -103,14 +188,36 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                                     role = UserRole.ADMIN,
                                     phone = "03707304820"
                                 )
-                                upsertVaultAndTicket(customAdmin, uid, activeCallerUid = uid)
+                                upsertVaultAndTicket(customAdmin, uid, activeCallerUid = uid, academyId = ACADEMY_ID)
                             }
                             return Result.success(profile)
                         }
                     } else {
-                        val canonicalAdminUid = academySnap.getString("adminUid")?.takeIf { it.isNotBlank() } ?: uid
-                        val isVerifiedOwner = (canonicalAdminUid == uid) || isVerifiedAdminEmail
-                        if (isVerifiedOwner && cleanUser.length >= 3 && cleanPass.length >= 4) {
+                        val ticketSnap = db.collection("auth_tickets").document(plainTicketHash).get().await()
+                        val ticketAcademy = ticketSnap.getString("academyId") ?: ACADEMY_ID
+                        if (ticketSnap.exists() && ticketAcademy == ACADEMY_ID) {
+                            val ticketRole = runCatching { UserRole.valueOf(ticketSnap.getString("role") ?: "ADMIN") }
+                                .getOrDefault(UserRole.PARENT)
+                            if (ticketRole != UserRole.ADMIN) {
+                                return Result.failure(
+                                    SecurityException("Access Denied: Yeh login ${ticketRole.name} App ka hai aur ADMIN App mein istemal nahi ho sakta.")
+                                )
+                            }
+                            if (ticketSnap.getBoolean("isActive") == false) {
+                                return Result.failure(SecurityException("Yeh login account Academy Administration ki taraf se suspend hai."))
+                            }
+                            currentAcademyId = ACADEMY_ID
+                            val profile = CloudUserProfile(
+                                userId = uid,
+                                displayName = ticketSnap.getString("displayName") ?: cleanUser,
+                                role = UserRole.ADMIN,
+                                ticketHash = plainTicketHash,
+                                academyId = ACADEMY_ID
+                            )
+                            writeUserSessionDocument(profile)
+                            return Result.success(profile)
+                        }
+                        if (cleanUser.length >= 3 && cleanPass.length >= 4) {
                             val vaultSnap = runCatching {
                                 db.collection("admin_vault").document("acc_admin_main").get().await()
                             }.getOrNull()
@@ -118,22 +225,16 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                             val vaultUser = vaultSnap?.getString("username")?.trim().orEmpty()
                             val vaultPass = vaultSnap?.getString("password")?.trim().orEmpty()
                             val vaultTicketHash = vaultSnap?.getString("ticketHash").orEmpty()
-
-                            val matchesVaultCredentials = vaultExists &&
-                                    vaultUser.equals(cleanUser, ignoreCase = true) &&
-                                    vaultPass == cleanPass
-
-                            val isAdminTicketOrphaned = if (!vaultExists || vaultTicketHash.length != 64) {
-                                true
-                            } else {
-                                val existingAdminTicket = runCatching {
-                                    db.collection("auth_tickets").document(vaultTicketHash).get().await()
-                                }.getOrNull()
-                                existingAdminTicket == null || !existingAdminTicket.exists()
-                            }
-
-                            if (matchesVaultCredentials || isAdminTicketOrphaned) {
-                                val recoveredAccount = UserAccount(
+                            val matchesVault = vaultExists &&
+                                vaultUser.equals(cleanUser, ignoreCase = true) &&
+                                vaultPass == cleanPass
+                            val isOrphaned = !vaultExists || vaultTicketHash.length != 64 || runCatching {
+                                !db.collection("auth_tickets").document(vaultTicketHash).get().await().exists()
+                            }.getOrDefault(true)
+                            if (matchesVault || isOrphaned) {
+                                currentAcademyId = ACADEMY_ID
+                                val canonicalAdminUid = mainAdminUid.ifBlank { uid }
+                                val recovered = UserAccount(
                                     id = "acc_admin_main",
                                     name = vaultSnap?.getString("name")?.takeIf { it.isNotBlank() } ?: "Nazim-e-Aala (Admin)",
                                     username = cleanUser,
@@ -143,22 +244,121 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                                     phone = vaultSnap?.getString("phone") ?: "03707304820",
                                     isActive = true
                                 )
-                                val healedProfile = upsertVaultAndTicket(
-                                    account = recoveredAccount,
+                                val healed = upsertVaultAndTicket(
+                                    account = recovered,
                                     adminUid = canonicalAdminUid,
-                                    activeCallerUid = uid
+                                    activeCallerUid = uid,
+                                    academyId = ACADEMY_ID
                                 ) ?: CloudUserProfile(
                                     userId = uid,
-                                    displayName = recoveredAccount.name,
+                                    displayName = recovered.name,
                                     role = UserRole.ADMIN,
-                                    ticketHash = ticketHash,
+                                    ticketHash = plainTicketHash,
                                     academyId = ACADEMY_ID
                                 )
-                                return Result.success(healedProfile)
+                                return Result.success(healed)
                             }
                         }
                     }
+                    return Result.failure(IllegalArgumentException("Invalid Admin username or password."))
+                } else {
+                    // Non-owner Google user -> strictly isolated empty Academy (`acad_<uid>`)
+                    val scopedHash = FirestoreCloudMappers.computeScopedTicketHash(ownAcademyId, cleanUser, cleanPass)
+                    val ownAcademySnap = runCatching {
+                        db.collection("academies").document(ownAcademyId).get().await()
+                    }.getOrNull()
+
+                    if (ownAcademySnap == null || !ownAcademySnap.exists()) {
+                        if (cleanUser.length < 3 || cleanPass.length < 4) {
+                            return Result.failure(IllegalArgumentException("Admin username kam az kam 3 aur password 4 characters ka hona chahiye."))
+                        }
+                        val profile = bootstrapEmptyAcademyForNewAdmin(
+                            uid = uid,
+                            academyId = ownAcademyId,
+                            email = email,
+                            username = cleanUser,
+                            password = cleanPass
+                        )
+                        return Result.success(profile)
+                    }
+
+                    // Existing academy for this Google user: match ticket scoped to ownAcademyId
+                    val scopedTicket = runCatching {
+                        db.collection("auth_tickets").document(scopedHash).get().await()
+                    }.getOrNull()
+                    val plainTicket = runCatching {
+                        db.collection("auth_tickets").document(plainTicketHash).get().await()
+                    }.getOrNull()
+                    val matchedTicket = when {
+                        scopedTicket != null && scopedTicket.exists() && scopedTicket.getString("academyId") == ownAcademyId -> scopedTicket
+                        plainTicket != null && plainTicket.exists() && plainTicket.getString("academyId") == ownAcademyId -> plainTicket
+                        else -> null
+                    }
+                    if (matchedTicket != null) {
+                        val ticketRole = runCatching { UserRole.valueOf(matchedTicket.getString("role") ?: "ADMIN") }
+                            .getOrDefault(UserRole.PARENT)
+                        if (ticketRole != UserRole.ADMIN) {
+                            return Result.failure(
+                                SecurityException("Access Denied: Yeh login ${ticketRole.name} App ka hai aur ADMIN App mein istemal nahi ho sakta.")
+                            )
+                        }
+                        if (matchedTicket.getBoolean("isActive") == false) {
+                            return Result.failure(SecurityException("Yeh login account suspend hai."))
+                        }
+                        currentAcademyId = ownAcademyId
+                        val profile = CloudUserProfile(
+                            userId = uid,
+                            displayName = matchedTicket.getString("displayName") ?: cleanUser,
+                            role = UserRole.ADMIN,
+                            ticketHash = matchedTicket.id,
+                            academyId = ownAcademyId
+                        )
+                        writeUserSessionDocument(profile)
+                        return Result.success(profile)
+                    }
+
+                    // Self-heal if own vault matches or ticket was orphaned for ownAcademyId
+                    val ownVaultId = adminVaultDocId(ownAcademyId)
+                    val ownVault = runCatching {
+                        db.collection("admin_vault").document(ownVaultId).get().await()
+                    }.getOrNull()
+                    val matchesVault = ownVault != null && ownVault.exists() &&
+                        ownVault.getString("username")?.trim()?.equals(cleanUser, ignoreCase = true) == true &&
+                        ownVault.getString("password")?.trim() == cleanPass
+                    if (matchesVault) {
+                        currentAcademyId = ownAcademyId
+                        val healedAcc = UserAccount(
+                            id = ownVaultId,
+                            name = ownVault?.getString("name")?.takeIf { it.isNotBlank() } ?: "Nazim-e-Aala (Admin)",
+                            username = cleanUser,
+                            password = cleanPass,
+                            email = email ?: "admin@academy.local",
+                            role = UserRole.ADMIN,
+                            isActive = true
+                        )
+                        val healedProfile = upsertVaultAndTicket(
+                            account = healedAcc,
+                            adminUid = uid,
+                            activeCallerUid = uid,
+                            academyId = ownAcademyId
+                        ) ?: CloudUserProfile(
+                            userId = uid,
+                            displayName = healedAcc.name,
+                            role = UserRole.ADMIN,
+                            ticketHash = scopedHash,
+                            academyId = ownAcademyId
+                        )
+                        return Result.success(healedProfile)
+                    }
+                    return Result.failure(
+                        IllegalArgumentException("Invalid Admin username or password. Reset karne ke liye 'Reset / Change Admin Username & Password' par tap karein.")
+                    )
                 }
+            }
+
+            // 2. Teacher / Parent Login (or generic login): Claim ticket by username+password
+            val ticketSnap = db.collection("auth_tickets").document(plainTicketHash).get().await()
+            if (!ticketSnap.exists()) {
                 return Result.failure(IllegalArgumentException("Invalid username or password. Credentials are issued only by Academy Admin."))
             }
 
@@ -177,12 +377,14 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 )
             }
 
+            val resolvedAcademyId = sanitizeId(ticketSnap.getString("academyId") ?: ACADEMY_ID)
+            currentAcademyId = resolvedAcademyId
             val profile = CloudUserProfile(
                 userId = uid,
                 displayName = ticketSnap.getString("displayName") ?: cleanUser,
                 role = ticketRole,
-                ticketHash = ticketHash,
-                academyId = ticketSnap.getString("academyId") ?: ACADEMY_ID,
+                ticketHash = plainTicketHash,
+                academyId = resolvedAcademyId,
                 teacherId = ticketSnap.getString("teacherId") ?: "",
                 assignedClassIds = ticketSnap.getStringList("assignedClassIds"),
                 linkedStudentIds = ticketSnap.getStringList("linkedStudentIds")
@@ -192,15 +394,86 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, ticketPath)
+            handleFirestoreError(e, OperationType.GET, "auth_tickets/$plainTicketHash")
             return Result.failure(e)
         }
     }
 
     /**
+     * Provisions a brand-new empty Academy (`acad_<uid>`) when another Google user
+     * signs into Admin Portal on their device, ensuring zero data leakage from `hqa_main`.
+     */
+    private suspend fun bootstrapEmptyAcademyForNewAdmin(
+        uid: String,
+        academyId: String,
+        email: String?,
+        username: String,
+        password: String
+    ): CloudUserProfile {
+        val cleanAcademyId = sanitizeId(academyId)
+        currentAcademyId = cleanAcademyId
+        val academyName = email?.substringBefore("@")
+            ?.replace(".", " ")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { "${it.replaceFirstChar { ch -> ch.uppercase() }} Quran Academy" }
+            ?: "My Quran Academy"
+
+        val academyPayload = mapOf<String, Any>(
+            "academyId" to cleanAcademyId,
+            "adminUid" to uid,
+            "academyName" to academyName.take(120),
+            "easyPaisaNumber" to "Not Set",
+            "jazzCashNumber" to "Not Set",
+            "onlineAccountTitle" to academyName.take(120),
+            "easyPaisaIban" to QrCodeGenerator.PLACEHOLDER_IBAN,
+            "tagline" to "Excellence in Quran Memorization, Tajweed & Tarbiyah",
+            "phone" to "",
+            "email" to (email ?: "").take(120),
+            "address" to "",
+            "bankAccountTitle" to academyName.take(120),
+            "bankName" to "EasyPaisa / JazzCash / Bank Transfer",
+            "bankAccountNumber" to "",
+            "paymentInstructions" to "Configure your EasyPaisa, JazzCash, and Bank details in Academy & Payment Settings.",
+            "authorizedSignatory" to "Principal / Nazim-e-Aala",
+            "easyPaisaRaastQrPayload" to "",
+            "classIds" to emptyList<String>(),
+            "teacherIds" to emptyList<String>(),
+            "studentIds" to emptyList<String>(),
+            "announcementIds" to emptyList<String>(),
+            "examIds" to emptyList<String>(),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("academies").document(cleanAcademyId).set(academyPayload).await()
+
+        val adminAcc = UserAccount(
+            id = adminVaultDocId(cleanAcademyId),
+            name = "Nazim-e-Aala (Admin)",
+            username = username.trim(),
+            password = password.trim(),
+            email = email ?: "admin@academy.local",
+            role = UserRole.ADMIN,
+            phone = "",
+            isActive = true
+        )
+        return upsertVaultAndTicket(
+            account = adminAcc,
+            adminUid = uid,
+            activeCallerUid = uid,
+            academyId = cleanAcademyId
+        ) ?: CloudUserProfile(
+            userId = uid,
+            displayName = adminAcc.name,
+            role = UserRole.ADMIN,
+            ticketHash = FirestoreCloudMappers.computeScopedTicketHash(cleanAcademyId, username, password),
+            academyId = cleanAcademyId
+        )
+    }
+
+    /**
      * Verified Academy Owner Recovery / Reset:
-     * Allows the Academy Owner (matching `academies/hqa_main.adminUid` or verified bootstrap owner email)
-     * to reset or change the primary Admin username and password directly without losing any Academy data.
+     * Resets/updates Admin username & password strictly for the signed-in Google user's own Academy.
      */
     suspend fun recoverOrResetAdminCredentials(
         uid: String,
@@ -219,90 +492,148 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         }
 
         return try {
-            val isVerifiedAdminEmail = email?.equals("mra788915@gmail.com", ignoreCase = true) == true
-            val academySnap = runCatching {
+            val mainAcademySnap = runCatching {
                 db.collection("academies").document(ACADEMY_ID).get().await()
             }.getOrNull()
+            val mainAdminUid = mainAcademySnap?.getString("adminUid")?.trim().orEmpty()
+            val isPrimaryHqaOwner = isOwnerBootstrapEmail(email) ||
+                (mainAdminUid.isNotBlank() && mainAdminUid == uid) ||
+                (mainAcademySnap == null || !mainAcademySnap.exists())
 
-            if (academySnap == null || !academySnap.exists()) {
-                val newHash = FirestoreCloudMappers.computeTicketHash(cleanUser, cleanPass)
-                val profile = CloudUserProfile(
-                    userId = uid,
-                    displayName = displayName.ifBlank { "Nazim-e-Aala (Admin)" },
-                    role = UserRole.ADMIN,
-                    ticketHash = newHash,
-                    academyId = ACADEMY_ID
-                )
-                writeUserSessionDocument(profile)
-                FirestoreAcademySeeder.bootstrapAcademyWithInitialData(db, uid)
+            if (isPrimaryHqaOwner && isOwnerBootstrapEmail(email)) {
+                currentAcademyId = ACADEMY_ID
+                if (mainAcademySnap == null || !mainAcademySnap.exists()) {
+                    val newHash = FirestoreCloudMappers.computeTicketHash(cleanUser, cleanPass)
+                    val profile = CloudUserProfile(
+                        userId = uid,
+                        displayName = displayName.ifBlank { "Nazim-e-Aala (Admin)" },
+                        role = UserRole.ADMIN,
+                        ticketHash = newHash,
+                        academyId = ACADEMY_ID
+                    )
+                    writeUserSessionDocument(profile)
+                    FirestoreAcademySeeder.bootstrapAcademyWithInitialData(db, uid)
+                    val adminAcc = UserAccount(
+                        id = "acc_admin_main",
+                        name = profile.displayName,
+                        username = cleanUser,
+                        password = cleanPass,
+                        email = email ?: "admin@hafizquranacademy.edu",
+                        role = UserRole.ADMIN,
+                        phone = "03707304820",
+                        isActive = true
+                    )
+                    upsertVaultAndTicket(adminAcc, uid, activeCallerUid = uid, academyId = ACADEMY_ID)
+                    return Result.success(profile)
+                }
+
+                val canonicalAdminUid = mainAdminUid.ifBlank { uid }
+                val existingVault = runCatching {
+                    db.collection("admin_vault").document("acc_admin_main").get().await()
+                }.getOrNull()
                 val adminAcc = UserAccount(
                     id = "acc_admin_main",
-                    name = profile.displayName,
+                    name = existingVault?.getString("name")?.takeIf { it.isNotBlank() } ?: displayName.ifBlank { "Nazim-e-Aala (Admin)" },
                     username = cleanUser,
                     password = cleanPass,
-                    email = email ?: "admin@hafizquranacademy.edu",
+                    email = existingVault?.getString("email")?.takeIf { it.isNotBlank() } ?: (email ?: "admin@hafizquranacademy.edu"),
                     role = UserRole.ADMIN,
-                    phone = "03707304820",
+                    phone = existingVault?.getString("phone") ?: "03707304820",
                     isActive = true
                 )
-                upsertVaultAndTicket(adminAcc, uid, activeCallerUid = uid)
-                return Result.success(profile)
-            }
-
-            val canonicalAdminUid = academySnap.getString("adminUid")?.takeIf { it.isNotBlank() } ?: uid
-            val isVerifiedOwner = (canonicalAdminUid == uid) || isVerifiedAdminEmail
-            if (!isVerifiedOwner) {
-                return Result.failure(
-                    SecurityException("Yeh option sirf Academy Owner ke Google account par kaam karta hai. Jis Google account se Academy setup ki thi us se connect karein.")
+                val updatedProfile = upsertVaultAndTicket(
+                    account = adminAcc,
+                    adminUid = canonicalAdminUid,
+                    activeCallerUid = uid,
+                    academyId = ACADEMY_ID
+                ) ?: CloudUserProfile(
+                    userId = uid,
+                    displayName = adminAcc.name,
+                    role = UserRole.ADMIN,
+                    ticketHash = FirestoreCloudMappers.computeTicketHash(cleanUser, cleanPass),
+                    academyId = ACADEMY_ID
                 )
+                return Result.success(updatedProfile)
             }
 
-            val existingVault = runCatching {
-                db.collection("admin_vault").document("acc_admin_main").get().await()
-            }.getOrNull()
+            if (mainAcademySnap != null && mainAcademySnap.exists() && mainAdminUid == uid) {
+                currentAcademyId = ACADEMY_ID
+                val existingVault = runCatching {
+                    db.collection("admin_vault").document("acc_admin_main").get().await()
+                }.getOrNull()
+                val adminAcc = UserAccount(
+                    id = "acc_admin_main",
+                    name = existingVault?.getString("name")?.takeIf { it.isNotBlank() } ?: displayName.ifBlank { "Nazim-e-Aala (Admin)" },
+                    username = cleanUser,
+                    password = cleanPass,
+                    email = existingVault?.getString("email")?.takeIf { it.isNotBlank() } ?: (email ?: "admin@hafizquranacademy.edu"),
+                    role = UserRole.ADMIN,
+                    phone = existingVault?.getString("phone") ?: "03707304820",
+                    isActive = true
+                )
+                val updatedProfile = upsertVaultAndTicket(
+                    account = adminAcc,
+                    adminUid = uid,
+                    activeCallerUid = uid,
+                    academyId = ACADEMY_ID
+                ) ?: CloudUserProfile(
+                    userId = uid,
+                    displayName = adminAcc.name,
+                    role = UserRole.ADMIN,
+                    ticketHash = FirestoreCloudMappers.computeTicketHash(cleanUser, cleanPass),
+                    academyId = ACADEMY_ID
+                )
+                return Result.success(updatedProfile)
+            }
 
-            val adminAcc = UserAccount(
-                id = "acc_admin_main",
-                name = existingVault?.getString("name")?.takeIf { it.isNotBlank() } ?: displayName.ifBlank { "Nazim-e-Aala (Admin)" },
+            // Per-user Academy (`acad_<uid>`): bootstrap empty if missing, or reset own vault
+            val ownAcademyId = ownAcademyIdForUid(uid)
+            val ownAcademySnap = runCatching {
+                db.collection("academies").document(ownAcademyId).get().await()
+            }.getOrNull()
+            if (ownAcademySnap == null || !ownAcademySnap.exists()) {
+                val createdProfile = bootstrapEmptyAcademyForNewAdmin(
+                    uid = uid,
+                    academyId = ownAcademyId,
+                    email = email,
+                    username = cleanUser,
+                    password = cleanPass
+                )
+                return Result.success(createdProfile)
+            }
+
+            currentAcademyId = ownAcademyId
+            val ownVaultId = adminVaultDocId(ownAcademyId)
+            val existingOwnVault = runCatching {
+                db.collection("admin_vault").document(ownVaultId).get().await()
+            }.getOrNull()
+            val ownAdminAcc = UserAccount(
+                id = ownVaultId,
+                name = existingOwnVault?.getString("name")?.takeIf { it.isNotBlank() } ?: displayName.ifBlank { "Nazim-e-Aala (Admin)" },
                 username = cleanUser,
                 password = cleanPass,
-                email = existingVault?.getString("email")?.takeIf { it.isNotBlank() } ?: (email ?: "admin@hafizquranacademy.edu"),
+                email = email ?: "admin@academy.local",
                 role = UserRole.ADMIN,
-                phone = existingVault?.getString("phone") ?: "03707304820",
+                phone = existingOwnVault?.getString("phone") ?: "",
                 isActive = true
             )
-
-            // Also clean up any secondary orphaned ADMIN vault accounts if they exist
-            val extraAdminDocs = runCatching {
-                db.collection("admin_vault").whereEqualTo("adminUid", canonicalAdminUid).get().await()
-                    .documents.filter { it.id != "acc_admin_main" && it.getString("role") == "ADMIN" }
-            }.getOrDefault(emptyList())
-
-            val updatedProfile = upsertVaultAndTicket(
-                account = adminAcc,
-                adminUid = canonicalAdminUid,
-                activeCallerUid = uid
+            val updatedOwn = upsertVaultAndTicket(
+                account = ownAdminAcc,
+                adminUid = uid,
+                activeCallerUid = uid,
+                academyId = ownAcademyId
             ) ?: CloudUserProfile(
                 userId = uid,
-                displayName = adminAcc.name,
+                displayName = ownAdminAcc.name,
                 role = UserRole.ADMIN,
-                ticketHash = FirestoreCloudMappers.computeTicketHash(cleanUser, cleanPass),
-                academyId = ACADEMY_ID
+                ticketHash = FirestoreCloudMappers.computeScopedTicketHash(ownAcademyId, cleanUser, cleanPass),
+                academyId = ownAcademyId
             )
-
-            for (extra in extraAdminDocs) {
-                val extraHash = extra.getString("ticketHash")
-                if (!extraHash.isNullOrBlank() && extraHash != updatedProfile.ticketHash) {
-                    runCatching { db.collection("auth_tickets").document(extraHash).delete().await() }
-                }
-                runCatching { extra.reference.delete().await() }
-            }
-
-            Result.success(updatedProfile)
+            Result.success(updatedOwn)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, "admin_vault/acc_admin_main")
+            handleFirestoreError(e, OperationType.WRITE, "admin_vault/${adminVaultDocId(currentAcademyId)}")
             Result.failure(e)
         }
     }
@@ -317,7 +648,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             "displayName" to profile.displayName.take(120).ifBlank { "Portal User" },
             "role" to profile.role.name,
             "ticketHash" to profile.ticketHash,
-            "academyId" to profile.academyId,
+            "academyId" to sanitizeId(profile.academyId),
             "teacherId" to profile.teacherId.take(128),
             "assignedClassIds" to profile.assignedClassIds.take(20),
             "linkedStudentIds" to profile.linkedStudentIds.take(20),
@@ -344,14 +675,17 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 runCatching { db.collection("users").document(uid).delete().await() }
                 return null
             }
+            val resolvedAcademyId = sanitizeId(ticketSnap.getString("academyId") ?: profile.academyId)
             val updatedAssigned = ticketSnap.getStringList("assignedClassIds")
             val updatedLinked = ticketSnap.getStringList("linkedStudentIds")
             val refreshed = profile.copy(
                 displayName = ticketSnap.getString("displayName") ?: profile.displayName,
+                academyId = resolvedAcademyId,
                 assignedClassIds = updatedAssigned,
                 linkedStudentIds = updatedLinked
             )
-            if (updatedAssigned != profile.assignedClassIds || updatedLinked != profile.linkedStudentIds) {
+            currentAcademyId = resolvedAcademyId
+            if (updatedAssigned != profile.assignedClassIds || updatedLinked != profile.linkedStudentIds || resolvedAcademyId != profile.academyId) {
                 writeUserSessionDocument(refreshed)
             }
             refreshed
@@ -364,6 +698,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun clearCloudSession(uid: String) {
+        currentAcademyId = ACADEMY_ID
         val docRef = db.collection("users").document(uid)
         try {
             docRef.delete().await()
@@ -374,11 +709,45 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun resolveAcademyAdminUid(fallbackUid: String): String {
+    suspend fun resolveAcademyAdminUid(fallbackUid: String, academyId: String = currentAcademyId): String {
+        val cleanAcademyId = sanitizeId(academyId.ifBlank { ACADEMY_ID })
         val snap = runCatching {
-            db.collection("academies").document(ACADEMY_ID).get().await()
+            db.collection("academies").document(cleanAcademyId).get().await()
         }.getOrNull()
         return snap?.getString("adminUid")?.takeIf { it.isNotBlank() } ?: fallbackUid
+    }
+
+    suspend fun updateAcademySettingsCloud(
+        academyId: String,
+        settings: AcademySettings
+    ): Result<AcademySettings> {
+        val cleanAcademyId = sanitizeId(academyId.ifBlank { currentAcademyId })
+        val ref = db.collection("academies").document(cleanAcademyId)
+        val cleanIban = settings.easyPaisaIban.trim().uppercase(Locale.US)
+        val computedQrPayload = when {
+            cleanIban == QrCodeGenerator.DEFAULT_EASYPAISA_IBAN -> QrCodeGenerator.OFFICIAL_EASYPAISA_RAAST_QR
+            cleanIban.startsWith("PK") && cleanIban.length >= 16 && cleanIban != QrCodeGenerator.PLACEHOLDER_IBAN ->
+                QrCodeGenerator.buildRaastStaticIbanQr(cleanIban)
+            else -> ""
+        }
+        val normalized = settings.copy(
+            academyName = settings.academyName.trim().ifBlank { "My Quran Academy" },
+            easyPaisaNumber = settings.easyPaisaNumber.trim().ifBlank { "Not Set" },
+            jazzCashNumber = settings.jazzCashNumber.trim().ifBlank { "Not Set" },
+            onlineAccountTitle = settings.onlineAccountTitle.trim().ifBlank { settings.academyName.trim().ifBlank { "Academy" } },
+            easyPaisaIban = cleanIban.ifBlank { QrCodeGenerator.PLACEHOLDER_IBAN },
+            easyPaisaRaastQrPayload = computedQrPayload
+        )
+        return try {
+            val payload = FirestoreCloudMappers.buildAcademySettingsUpdatePayload(normalized, computedQrPayload)
+            ref.update(payload).await()
+            Result.success(normalized)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
+            Result.failure(e)
+        }
     }
 
     // --- 2. Direct Reactive Flows & Scoped Reads (Verified in RuleTest & Realtime Sync) ---
@@ -436,9 +805,12 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         profile: CloudUserProfile,
         localDb: AcademyDatabase,
         onSessionRevoked: () -> Unit,
-        onProfileUpdated: (CloudUserProfile) -> Unit
+        onProfileUpdated: (CloudUserProfile) -> Unit,
+        onAcademySettingsUpdated: (AcademySettings) -> Unit = {}
     ) = coroutineScope {
         val cleanup = localDb.syncCleanupDao()
+        val academyId = sanitizeId(profile.academyId.ifBlank { ACADEMY_ID })
+        currentAcademyId = academyId
 
         // Watch auth_ticket in real-time for suspension, deletion, or linked student/class updates
         launch {
@@ -461,7 +833,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         }
 
         when (profile.role) {
-            UserRole.ADMIN -> syncAdminCollectionsRealtime(uid, localDb)
+            UserRole.ADMIN -> syncAdminCollectionsRealtime(uid, profile, localDb, onAcademySettingsUpdated)
             UserRole.TEACHER -> {
                 cleanup.clearAllChallans()
                 cleanup.clearAllPayments()
@@ -470,7 +842,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 cleanup.clearAllOnlineClasses()
                 cleanup.clearAllHolidays()
                 localDb.userDao().clearAllUsers()
-                syncTeacherRealtime(profile, localDb)
+                syncTeacherRealtime(profile, localDb, onAcademySettingsUpdated)
             }
             UserRole.PARENT -> {
                 cleanup.clearAllTeachers()
@@ -479,15 +851,28 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 cleanup.clearAllOnlineClasses()
                 cleanup.clearAllHolidays()
                 localDb.userDao().clearAllUsers()
-                syncParentRealtime(profile, localDb)
+                syncParentRealtime(profile, localDb, onAcademySettingsUpdated)
             }
         }
     }
 
-    private suspend fun syncAdminCollectionsRealtime(uid: String, localDb: AcademyDatabase) = coroutineScope {
-        val adminUid = resolveAcademyAdminUid(uid)
+    private suspend fun syncAdminCollectionsRealtime(
+        uid: String,
+        profile: CloudUserProfile,
+        localDb: AcademyDatabase,
+        onAcademySettingsUpdated: (AcademySettings) -> Unit = {}
+    ) = coroutineScope {
+        val academyId = sanitizeId(profile.academyId.ifBlank { ACADEMY_ID })
+        val adminUid = resolveAcademyAdminUid(uid, academyId)
         val cleanup = localDb.syncCleanupDao()
 
+        launch {
+            db.collection("academies").document(academyId).snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.GET, "academies/$academyId") }
+                .collectLatest { dirSnap ->
+                    dirSnap.toAcademySettings()?.let(onAcademySettingsUpdated)
+                }
+        }
         launch {
             runCatching { reconcileAcademyLinksCloud(adminUid) }
         }
@@ -496,8 +881,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "classes") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toAcademyClass() }
-                    cleanup.clearAllClasses()
-                    if (items.isNotEmpty()) localDb.classDao().insertClasses(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "CLASS",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.classDao().getAllClasses() },
+                        clearAll = { cleanup.clearAllClasses() },
+                        insertAll = { localDb.classDao().insertClasses(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -505,8 +897,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "teachers") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toTeacher() }
-                    cleanup.clearAllTeachers()
-                    if (items.isNotEmpty()) localDb.teacherDao().insertTeachers(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "TEACHER",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.teacherDao().getAllTeachers() },
+                        clearAll = { cleanup.clearAllTeachers() },
+                        insertAll = { localDb.teacherDao().insertTeachers(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -514,8 +913,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "students") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toStudent() }
-                    cleanup.clearAllStudents()
-                    if (items.isNotEmpty()) localDb.studentDao().insertStudents(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "STUDENT",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.studentDao().getAllStudents() },
+                        clearAll = { cleanup.clearAllStudents() },
+                        insertAll = { localDb.studentDao().insertStudents(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -523,8 +929,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "attendance") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toAttendanceRecord() }
-                    cleanup.clearAllAttendance()
-                    if (items.isNotEmpty()) localDb.attendanceDao().insertAttendanceRecords(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "ATTENDANCE",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.attendanceDao().getAllAttendance() },
+                        clearAll = { cleanup.clearAllAttendance() },
+                        insertAll = { localDb.attendanceDao().insertAttendanceRecords(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -532,8 +945,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "quran_progress") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toQuranProgressRecord() }
-                    cleanup.clearAllProgress()
-                    if (items.isNotEmpty()) localDb.quranProgressDao().insertProgressList(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "QURAN",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.quranProgressDao().getAllProgress() },
+                        clearAll = { cleanup.clearAllProgress() },
+                        insertAll = { localDb.quranProgressDao().insertProgressList(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -541,8 +961,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "namaz_logs") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toNamazLogRecord() }
-                    cleanup.clearAllNamazLogs()
-                    if (items.isNotEmpty()) localDb.namazLogDao().insertNamazLogs(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "NAMAZ",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.namazLogDao().getAllNamazLogs() },
+                        clearAll = { cleanup.clearAllNamazLogs() },
+                        insertAll = { localDb.namazLogDao().insertNamazLogs(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -550,8 +977,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "madni_qaida_logs") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toMadniQaidaLogRecord() }
-                    cleanup.clearAllQaidaLogs()
-                    if (items.isNotEmpty()) localDb.madniQaidaLogDao().insertQaidaLogs(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "QAIDA",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.madniQaidaLogDao().getAllQaidaLogs() },
+                        clearAll = { cleanup.clearAllQaidaLogs() },
+                        insertAll = { localDb.madniQaidaLogDao().insertQaidaLogs(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -559,8 +993,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "leave_requests") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toLeaveRequest() }
-                    cleanup.clearAllLeaveRequests()
-                    if (items.isNotEmpty()) localDb.leaveRequestDao().insertLeaveRequests(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "LEAVE",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.leaveRequestDao().getAllLeaveRequests() },
+                        clearAll = { cleanup.clearAllLeaveRequests() },
+                        insertAll = { localDb.leaveRequestDao().insertLeaveRequests(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -568,8 +1009,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "fee_challans") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toFeeChallan() }
-                    cleanup.clearAllChallans()
-                    if (items.isNotEmpty()) localDb.feeChallanDao().insertChallans(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "CHALLAN",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.feeChallanDao().getAllChallans() },
+                        clearAll = { cleanup.clearAllChallans() },
+                        insertAll = { localDb.feeChallanDao().insertChallans(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -577,8 +1025,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "fee_payments") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toFeePayment() }
-                    cleanup.clearAllPayments()
-                    if (items.isNotEmpty()) localDb.feePaymentDao().insertPayments(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "PAYMENT",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.feePaymentDao().getAllPayments() },
+                        clearAll = { cleanup.clearAllPayments() },
+                        insertAll = { localDb.feePaymentDao().insertPayments(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -586,8 +1041,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "fs_records") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toFsRecord() }
-                    cleanup.clearAllFsRecords()
-                    if (items.isNotEmpty()) localDb.feeSabilillahDao().insertFsRecords(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "FS",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.feeSabilillahDao().getAllFsRecords() },
+                        clearAll = { cleanup.clearAllFsRecords() },
+                        insertAll = { localDb.feeSabilillahDao().insertFsRecords(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -595,8 +1057,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "announcements") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toAnnouncement() }
-                    cleanup.clearAllAnnouncements()
-                    if (items.isNotEmpty()) localDb.announcementDao().insertAnnouncements(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "ANNOUNCEMENT",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.announcementDao().getAllAnnouncements() },
+                        clearAll = { cleanup.clearAllAnnouncements() },
+                        insertAll = { localDb.announcementDao().insertAnnouncements(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -604,8 +1073,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "exams") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toAcademyExam() }
-                    cleanup.clearAllExams()
-                    if (items.isNotEmpty()) localDb.examDao().insertExams(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "EXAM",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.examDao().getAllExams() },
+                        clearAll = { cleanup.clearAllExams() },
+                        insertAll = { localDb.examDao().insertExams(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -613,8 +1089,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "exam_marks") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toExamMarkRecord() }
-                    cleanup.clearAllExamMarks()
-                    if (items.isNotEmpty()) localDb.examMarkDao().insertMarks(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "EXAM_MARK",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.examMarkDao().getAllMarks() },
+                        clearAll = { cleanup.clearAllExamMarks() },
+                        insertAll = { localDb.examMarkDao().insertMarks(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -622,8 +1105,23 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "admin_vault") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toUserAccount() }
-                    localDb.userDao().clearAllUsers()
-                    if (items.isNotEmpty()) localDb.userDao().insertUsers(items)
+                    if (items.isNotEmpty()) {
+                        val existingAdmin = localDb.userDao().getAllUsers().firstOrNull { it.role == UserRole.ADMIN }
+                        val mergedCloud = if (items.none { it.role == UserRole.ADMIN } && existingAdmin != null) {
+                            items + existingAdmin
+                        } else {
+                            items
+                        }
+                        replaceTablePreservingPending(
+                            localDb = localDb,
+                            entityType = "USER_ACCOUNT",
+                            idOf = { it.id },
+                            fetchLocalExisting = { localDb.userDao().getAllUsers() },
+                            clearAll = { localDb.userDao().clearAllUsers() },
+                            insertAll = { localDb.userDao().insertUsers(it) },
+                            cloudItems = mergedCloud
+                        )
+                    }
                 }
         }
         launch {
@@ -636,8 +1134,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                         .toSet()
                     val items = qs.documents.mapNotNull { it.toAcademyNotification() }
                         .map { if (it.id in readIds) it.copy(isRead = true) else it }
-                    cleanup.clearAllNotifications()
-                    if (items.isNotEmpty()) localDb.notificationDao().insertNotifications(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "NOTIFICATION",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.notificationDao().getAllNotifications() },
+                        clearAll = { cleanup.clearAllNotifications() },
+                        insertAll = { localDb.notificationDao().insertNotifications(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
@@ -645,17 +1150,47 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "online_classes") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toOnlineClassSession() }
-                    cleanup.clearAllOnlineClasses()
-                    if (items.isNotEmpty()) localDb.onlineClassDao().insertOnlineClasses(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "ONLINE_CLASS",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.onlineClassDao().getAllOnlineClasses() },
+                        clearAll = { cleanup.clearAllOnlineClasses() },
+                        insertAll = { localDb.onlineClassDao().insertOnlineClasses(it) },
+                        cloudItems = items
+                    )
                 }
         }
         launch {
-            db.collection("holidays").whereEqualTo("academyId", ACADEMY_ID).snapshots()
+            db.collection("holidays").whereEqualTo("academyId", academyId).snapshots()
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "holidays") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toAcademyHoliday() }
-                    cleanup.clearAllHolidays()
-                    if (items.isNotEmpty()) localDb.holidayDao().insertHolidays(items)
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "HOLIDAY",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.holidayDao().getAllHolidays() },
+                        clearAll = { cleanup.clearAllHolidays() },
+                        insertAll = { localDb.holidayDao().insertHolidays(it) },
+                        cloudItems = items
+                    )
+                }
+        }
+        launch {
+            db.collection("ai_quiz_attempts").whereEqualTo("adminUid", adminUid).snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "ai_quiz_attempts") }
+                .collectLatest { qs ->
+                    val items = qs.documents.mapNotNull { it.toAiQuizAttempt() }
+                    replaceTablePreservingPending(
+                        localDb = localDb,
+                        entityType = "AI_QUIZ_ATTEMPT",
+                        idOf = { it.id },
+                        fetchLocalExisting = { localDb.aiQuizAttemptDao().getAllAttempts() },
+                        clearAll = { cleanup.clearAllAiQuizAttempts() },
+                        insertAll = { localDb.aiQuizAttemptDao().insertAttempts(it) },
+                        cloudItems = items
+                    )
                 }
         }
     }
@@ -673,23 +1208,31 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         localDb.notificationDao().insertNotifications(merged)
     }
 
-    private suspend fun syncTeacherRealtime(profile: CloudUserProfile, localDb: AcademyDatabase) = coroutineScope {
+    private suspend fun syncTeacherRealtime(
+        profile: CloudUserProfile,
+        localDb: AcademyDatabase,
+        onAcademySettingsUpdated: (AcademySettings) -> Unit = {}
+    ) = coroutineScope {
+        val academyId = sanitizeId(profile.academyId.ifBlank { currentAcademyId })
         val cleanup = localDb.syncCleanupDao()
+        val refreshMutex = Mutex()
         val observedClassListeners = mutableSetOf<String>()
         val observedNotifClassListeners = mutableSetOf<String>()
         val observedOnlineClassListeners = mutableSetOf<String>()
 
-        suspend fun refreshTeacherPortalData() {
+        suspend fun refreshTeacherPortalData(): Unit = refreshMutex.withLock {
             val teacherDoc = if (profile.teacherId.isNotBlank()) {
                 runCatching { db.collection("teachers").document(profile.teacherId).get().await() }.getOrNull()
             } else null
             val teacherObj = teacherDoc?.toTeacher()
-            cleanup.clearAllTeachers()
-            if (teacherObj != null) {
-                localDb.teacherDao().insertTeacher(teacherObj)
+            localDb.withTransaction {
+                cleanup.clearAllTeachers()
+                if (teacherObj != null) {
+                    localDb.teacherDao().insertTeacher(teacherObj)
+                }
             }
 
-            val dirSnap = runCatching { db.collection("academies").document(ACADEMY_ID).get().await() }.getOrNull()
+            val dirSnap = runCatching { db.collection("academies").document(academyId).get().await() }.getOrNull()
             val dirClassIds = dirSnap?.takeIf { it.exists() }?.getStringList("classIds") ?: emptyList()
             val dirStudentIds = dirSnap?.takeIf { it.exists() }?.getStringList("studentIds") ?: emptyList()
             val teacherClassIds = teacherObj?.let { FirestoreCloudMappers.parseIdList(it.assignedClassIds) } ?: emptyList()
@@ -718,9 +1261,11 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 }
             }
 
-            cleanup.clearAllClasses()
-            if (matchedClasses.isNotEmpty()) {
-                localDb.classDao().insertClasses(matchedClasses)
+            localDb.withTransaction {
+                cleanup.clearAllClasses()
+                if (matchedClasses.isNotEmpty()) {
+                    localDb.classDao().insertClasses(matchedClasses)
+                }
             }
 
             val matchedClassIdSet = matchedClasses.map { it.id }.toSet()
@@ -742,10 +1287,12 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 if (belongsToTeacher) snap else null
             }
 
-            cleanup.clearAllStudents()
             val students = validStudentSnaps.mapNotNull { it.toStudent() }
-            if (students.isNotEmpty()) {
-                localDb.studentDao().insertStudents(students)
+            localDb.withTransaction {
+                cleanup.clearAllStudents()
+                if (students.isNotEmpty()) {
+                    localDb.studentDao().insertStudents(students)
+                }
             }
             syncStudentIndexedRecords(validStudentSnaps, includeBilling = false, localDb = localDb)
 
@@ -756,9 +1303,15 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             }.filter { ex ->
                 ex.classId in matchedClassIdSet || ex.classId in profile.assignedClassIds
             }
-            cleanup.clearAllExams()
-            if (teacherExams.isNotEmpty()) {
-                localDb.examDao().insertExams(teacherExams)
+            val pendingExams = localDb.pendingSyncDao().getAllPendingOps()
+                .filter { it.entityType == "EXAM" && it.operation == "UPSERT" }
+                .mapNotNull { localDb.examDao().getExamById(it.entityId) }
+            val mergedExams = (teacherExams.filter { ex -> ex.id !in localDb.pendingSyncDao().getPendingIdsByType("EXAM") } + pendingExams).distinctBy { it.id }
+            localDb.withTransaction {
+                cleanup.clearAllExams()
+                if (mergedExams.isNotEmpty()) {
+                    localDb.examDao().insertExams(mergedExams)
+                }
             }
 
             // Attach live snapshot listeners to any newly discovered assigned classes
@@ -769,6 +1322,22 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                             .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.GET, "classes/$cid") }
                             .collectLatest {
                                 refreshTeacherPortalData()
+                            }
+                    }
+                    this@coroutineScope.launch {
+                        db.collection("ai_quiz_attempts")
+                            .whereEqualTo("classId", cid)
+                            .snapshots()
+                            .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "ai_quiz_attempts") }
+                            .collectLatest { qs ->
+                                val items = qs.documents.mapNotNull { it.toAiQuizAttempt() }
+                                upsertPreservingPending(
+                                    localDb = localDb,
+                                    entityType = "AI_QUIZ_ATTEMPT",
+                                    idOf = { it.id },
+                                    insertAll = { localDb.aiQuizAttemptDao().insertAttempts(it) },
+                                    cloudItems = items
+                                )
                             }
                     }
                 }
@@ -793,14 +1362,36 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                             .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "online_classes") }
                             .collectLatest { qs ->
                                 val items = qs.documents.mapNotNull { it.toOnlineClassSession() }
+                                val pendingOps = localDb.pendingSyncDao().getAllPendingOps().filter { it.entityType == "ONLINE_CLASS" }
+                                val pendingDel = pendingOps.filter { it.operation == "DELETE" }.map { it.entityId }.toSet()
+                                val pendingUps = pendingOps.filter { it.operation == "UPSERT" }.map { it.entityId }.toSet()
+                                val localPreserved = localDb.onlineClassDao().getAllOnlineClasses().filter { it.classId == cid && it.id in pendingUps }
                                 localDb.onlineClassDao().deleteOnlineClassesByClassId(cid)
-                                if (items.isNotEmpty()) {
-                                    localDb.onlineClassDao().insertOnlineClasses(items)
+                                val merged = items.filter { it.id !in pendingDel && it.id !in pendingUps } + localPreserved
+                                if (merged.isNotEmpty()) {
+                                    localDb.onlineClassDao().insertOnlineClasses(merged)
                                 }
                             }
                     }
                 }
             }
+        }
+
+        launch {
+            db.collection("ai_quiz_attempts")
+                .whereEqualTo("submittedByUid", profile.userId)
+                .snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "ai_quiz_attempts") }
+                .collectLatest { qs ->
+                    val items = qs.documents.mapNotNull { it.toAiQuizAttempt() }
+                    upsertPreservingPending(
+                        localDb = localDb,
+                        entityType = "AI_QUIZ_ATTEMPT",
+                        idOf = { it.id },
+                        insertAll = { localDb.aiQuizAttemptDao().insertAttempts(it) },
+                        cloudItems = items
+                    )
+                }
         }
 
         if (profile.teacherId.isNotBlank()) {
@@ -827,7 +1418,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         // Academy-wide Teacher broadcast notifications (single-field array-contains, zero composite index needed)
         launch {
             db.collection("notifications")
-                .whereArrayContains("recipientScopes", "${ACADEMY_ID}_BROADCAST_TEACHER")
+                .whereArrayContains("recipientScopes", "${academyId}_BROADCAST_TEACHER")
                 .snapshots()
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "notifications") }
                 .collectLatest { qs ->
@@ -838,7 +1429,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         }
 
         launch {
-            db.collection("holidays").whereEqualTo("academyId", ACADEMY_ID).snapshots()
+            db.collection("holidays").whereEqualTo("academyId", academyId).snapshots()
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "holidays") }
                 .collectLatest { qs ->
                     val items = qs.documents.mapNotNull { it.toAcademyHoliday() }
@@ -848,10 +1439,11 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         }
 
         launch {
-            db.collection("academies").document(ACADEMY_ID).snapshots()
-                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.GET, "academies/$ACADEMY_ID") }
+            db.collection("academies").document(academyId).snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.GET, "academies/$academyId") }
                 .collectLatest { dirSnap ->
                     if (dirSnap.exists()) {
+                        dirSnap.toAcademySettings()?.let(onAcademySettingsUpdated)
                         val anns = dirSnap.getStringList("announcementIds").mapNotNull { id ->
                             runCatching { db.collection("announcements").document(id).get().await().toAnnouncement() }.getOrNull()
                         }
@@ -987,15 +1579,21 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    private suspend fun syncParentRealtime(profile: CloudUserProfile, localDb: AcademyDatabase) = coroutineScope {
+    private suspend fun syncParentRealtime(
+        profile: CloudUserProfile,
+        localDb: AcademyDatabase,
+        onAcademySettingsUpdated: (AcademySettings) -> Unit = {}
+    ) = coroutineScope {
+        val academyId = sanitizeId(profile.academyId.ifBlank { currentAcademyId })
         val cleanup = localDb.syncCleanupDao()
         val observedParentOnlineClassListeners = mutableSetOf<String>()
 
         launch {
-            db.collection("academies").document(ACADEMY_ID).snapshots()
-                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.GET, "academies/$ACADEMY_ID") }
+            db.collection("academies").document(academyId).snapshots()
+                .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.GET, "academies/$academyId") }
                 .collectLatest { dirSnap ->
                     if (!dirSnap.exists()) return@collectLatest
+                    dirSnap.toAcademySettings()?.let(onAcademySettingsUpdated)
                     val anns = dirSnap.getStringList("announcementIds").mapNotNull { id ->
                         runCatching { db.collection("announcements").document(id).get().await().toAnnouncement() }.getOrNull()
                     }
@@ -1007,7 +1605,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         // Academy-wide Parent broadcast notifications (single-field array-contains, zero composite index needed)
         launch {
             db.collection("notifications")
-                .whereArrayContains("recipientScopes", "${ACADEMY_ID}_BROADCAST_PARENT")
+                .whereArrayContains("recipientScopes", "${academyId}_BROADCAST_PARENT")
                 .snapshots()
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "notifications") }
                 .collectLatest { qs ->
@@ -1020,7 +1618,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         // Academy-wide Holidays (visible to all enrolled Parents even before student listeners settle)
         launch {
             db.collection("holidays")
-                .whereEqualTo("academyId", ACADEMY_ID)
+                .whereEqualTo("academyId", academyId)
                 .snapshots()
                 .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "holidays") }
                 .collectLatest { qs ->
@@ -1084,47 +1682,77 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 db.collection("students").document(cleanSid).snapshots()
                     .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.GET, "students/$cleanSid") }
                     .collectLatest {
-                        val classIds = refreshParentChildren(profile.linkedStudentIds, localDb)
+                        val classIds = refreshParentChildren(profile.linkedStudentIds, localDb, academyId)
                         ensureParentOnlineClassListeners(classIds)
                     }
             }
             launch {
-                db.collection("notifications")
-                    .whereEqualTo("targetStudentId", cleanSid)
+                db.collection("ai_quiz_attempts")
+                    .whereEqualTo("studentId", cleanSid)
                     .snapshots()
-                    .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "notifications") }
+                    .catch { handleFirestoreError(it as? Exception ?: Exception(it), OperationType.LIST, "ai_quiz_attempts") }
                     .collectLatest { qs ->
-                        val filtered = qs.documents.mapNotNull { it.toAcademyNotification() }
-                            .filter { n -> "PARENT" in n.targetRoles.split(",") }
-                        upsertNotificationsPreservingRead(localDb, filtered)
+                        val items = qs.documents.mapNotNull { it.toAiQuizAttempt() }
+                        upsertPreservingPending(
+                            localDb = localDb,
+                            entityType = "AI_QUIZ_ATTEMPT",
+                            idOf = { it.id },
+                            insertAll = { localDb.aiQuizAttemptDao().insertAttempts(it) },
+                            cloudItems = items
+                        )
                     }
             }
         }
     }
 
-    private suspend fun refreshParentChildren(linkedStudentIds: List<String>, localDb: AcademyDatabase): List<String> {
+    private suspend fun refreshParentChildren(
+        linkedStudentIds: List<String>,
+        localDb: AcademyDatabase,
+        academyId: String = currentAcademyId
+    ): List<String> {
         val cleanup = localDb.syncCleanupDao()
         val studentSnaps = linkedStudentIds.mapNotNull { sid ->
             runCatching { db.collection("students").document(sid).get().await() }.getOrNull()?.takeIf { it.exists() }
         }
         val students = studentSnaps.mapNotNull { it.toStudent() }
-        cleanup.clearAllStudents()
-        if (students.isNotEmpty()) localDb.studentDao().insertStudents(students)
+        replaceTablePreservingPending(
+            localDb = localDb,
+            entityType = "STUDENT",
+            idOf = { it.id },
+            fetchLocalExisting = { localDb.studentDao().getAllStudents() },
+            clearAll = { cleanup.clearAllStudents() },
+            insertAll = { localDb.studentDao().insertStudents(it) },
+            cloudItems = students
+        )
 
         val classIds = students.map { it.classId }.distinct()
         val classes = classIds.mapNotNull { cid ->
             runCatching { db.collection("classes").document(cid).get().await().toAcademyClass() }.getOrNull()
         }
-        cleanup.clearAllClasses()
-        if (classes.isNotEmpty()) localDb.classDao().insertClasses(classes)
+        replaceTablePreservingPending(
+            localDb = localDb,
+            entityType = "CLASS",
+            idOf = { it.id },
+            fetchLocalExisting = { localDb.classDao().getAllClasses() },
+            clearAll = { cleanup.clearAllClasses() },
+            insertAll = { localDb.classDao().insertClasses(it) },
+            cloudItems = classes
+        )
 
-        val dirSnap = runCatching { db.collection("academies").document(ACADEMY_ID).get().await() }.getOrNull()
+        val dirSnap = runCatching { db.collection("academies").document(academyId).get().await() }.getOrNull()
         val dirExamIds = dirSnap?.takeIf { it.exists() }?.getStringList("examIds") ?: emptyList()
         val childExams = dirExamIds.mapNotNull { exId ->
             runCatching { db.collection("exams").document(sanitizeId(exId)).get().await().toAcademyExam() }.getOrNull()
         }.filter { it.classId in classIds }
-        cleanup.clearAllExams()
-        if (childExams.isNotEmpty()) localDb.examDao().insertExams(childExams)
+        replaceTablePreservingPending(
+            localDb = localDb,
+            entityType = "EXAM",
+            idOf = { it.id },
+            fetchLocalExisting = { localDb.examDao().getAllExams() },
+            clearAll = { cleanup.clearAllExams() },
+            insertAll = { localDb.examDao().insertExams(it) },
+            cloudItems = childExams
+        )
 
         syncStudentIndexedRecords(studentSnaps, includeBilling = true, localDb = localDb)
         return classIds
@@ -1146,38 +1774,80 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         val attRecords = attIds.mapNotNull { id ->
             runCatching { db.collection("attendance").document(id).get().await().toAttendanceRecord() }.getOrNull()
         }
-        cleanup.clearAllAttendance()
-        if (attRecords.isNotEmpty()) localDb.attendanceDao().insertAttendanceRecords(attRecords)
+        replaceTablePreservingPending(
+            localDb = localDb,
+            entityType = "ATTENDANCE",
+            idOf = { it.id },
+            fetchLocalExisting = { localDb.attendanceDao().getAllAttendance() },
+            clearAll = { cleanup.clearAllAttendance() },
+            insertAll = { localDb.attendanceDao().insertAttendanceRecords(it) },
+            cloudItems = attRecords
+        )
 
         val progRecords = progIds.mapNotNull { id ->
             runCatching { db.collection("quran_progress").document(id).get().await().toQuranProgressRecord() }.getOrNull()
         }
-        cleanup.clearAllProgress()
-        if (progRecords.isNotEmpty()) localDb.quranProgressDao().insertProgressList(progRecords)
+        replaceTablePreservingPending(
+            localDb = localDb,
+            entityType = "QURAN",
+            idOf = { it.id },
+            fetchLocalExisting = { localDb.quranProgressDao().getAllProgress() },
+            clearAll = { cleanup.clearAllProgress() },
+            insertAll = { localDb.quranProgressDao().insertProgressList(it) },
+            cloudItems = progRecords
+        )
 
         val namazRecords = namazIds.mapNotNull { id ->
             runCatching { db.collection("namaz_logs").document(id).get().await().toNamazLogRecord() }.getOrNull()
         }
-        cleanup.clearAllNamazLogs()
-        if (namazRecords.isNotEmpty()) localDb.namazLogDao().insertNamazLogs(namazRecords)
+        replaceTablePreservingPending(
+            localDb = localDb,
+            entityType = "NAMAZ",
+            idOf = { it.id },
+            fetchLocalExisting = { localDb.namazLogDao().getAllNamazLogs() },
+            clearAll = { cleanup.clearAllNamazLogs() },
+            insertAll = { localDb.namazLogDao().insertNamazLogs(it) },
+            cloudItems = namazRecords
+        )
 
         val qaidaRecords = qaidaIds.mapNotNull { id ->
             runCatching { db.collection("madni_qaida_logs").document(id).get().await().toMadniQaidaLogRecord() }.getOrNull()
         }
-        cleanup.clearAllQaidaLogs()
-        if (qaidaRecords.isNotEmpty()) localDb.madniQaidaLogDao().insertQaidaLogs(qaidaRecords)
+        replaceTablePreservingPending(
+            localDb = localDb,
+            entityType = "QAIDA",
+            idOf = { it.id },
+            fetchLocalExisting = { localDb.madniQaidaLogDao().getAllQaidaLogs() },
+            clearAll = { cleanup.clearAllQaidaLogs() },
+            insertAll = { localDb.madniQaidaLogDao().insertQaidaLogs(it) },
+            cloudItems = qaidaRecords
+        )
 
         val leaveRecords = leaveIds.mapNotNull { id ->
             runCatching { db.collection("leave_requests").document(id).get().await().toLeaveRequest() }.getOrNull()
         }
-        cleanup.clearAllLeaveRequests()
-        if (leaveRecords.isNotEmpty()) localDb.leaveRequestDao().insertLeaveRequests(leaveRecords)
+        replaceTablePreservingPending(
+            localDb = localDb,
+            entityType = "LEAVE",
+            idOf = { it.id },
+            fetchLocalExisting = { localDb.leaveRequestDao().getAllLeaveRequests() },
+            clearAll = { cleanup.clearAllLeaveRequests() },
+            insertAll = { localDb.leaveRequestDao().insertLeaveRequests(it) },
+            cloudItems = leaveRecords
+        )
 
         val examMarkRecords = markIds.mapNotNull { id ->
             runCatching { db.collection("exam_marks").document(id).get().await().toExamMarkRecord() }.getOrNull()
         }
-        cleanup.clearAllExamMarks()
-        if (examMarkRecords.isNotEmpty()) localDb.examMarkDao().insertMarks(examMarkRecords)
+        replaceTablePreservingPending(
+            localDb = localDb,
+            entityType = "EXAM_MARK",
+            idOf = { it.id },
+            fetchLocalExisting = { localDb.examMarkDao().getAllMarks() },
+            clearAll = { cleanup.clearAllExamMarks() },
+            insertAll = { localDb.examMarkDao().insertMarks(it) },
+            cloudItems = examMarkRecords
+        )
 
         if (includeBilling) {
             val chIds = studentSnaps.flatMap { it.getStringList("recentChallanIds") }.distinct()
@@ -1186,14 +1856,28 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             val challans = chIds.mapNotNull { id ->
                 runCatching { db.collection("fee_challans").document(id).get().await().toFeeChallan() }.getOrNull()
             }
-            cleanup.clearAllChallans()
-            if (challans.isNotEmpty()) localDb.feeChallanDao().insertChallans(challans)
+            replaceTablePreservingPending(
+                localDb = localDb,
+                entityType = "CHALLAN",
+                idOf = { it.id },
+                fetchLocalExisting = { localDb.feeChallanDao().getAllChallans() },
+                clearAll = { cleanup.clearAllChallans() },
+                insertAll = { localDb.feeChallanDao().insertChallans(it) },
+                cloudItems = challans
+            )
 
             val payments = payIds.mapNotNull { id ->
                 runCatching { db.collection("fee_payments").document(id).get().await().toFeePayment() }.getOrNull()
             }
-            cleanup.clearAllPayments()
-            if (payments.isNotEmpty()) localDb.feePaymentDao().insertPayments(payments)
+            replaceTablePreservingPending(
+                localDb = localDb,
+                entityType = "PAYMENT",
+                idOf = { it.id },
+                fetchLocalExisting = { localDb.feePaymentDao().getAllPayments() },
+                clearAll = { cleanup.clearAllPayments() },
+                insertAll = { localDb.feePaymentDao().insertPayments(it) },
+                cloudItems = payments
+            )
         }
     }
 
@@ -1202,9 +1886,11 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
     suspend fun upsertVaultAndTicket(
         account: UserAccount,
         adminUid: String,
-        activeCallerUid: String? = null
+        activeCallerUid: String? = null,
+        academyId: String = currentAcademyId
     ): CloudUserProfile? {
         val cleanId = sanitizeId(account.id)
+        val targetAcademyId = sanitizeId(academyId.ifBlank { currentAcademyId })
         val vaultRef = db.collection("admin_vault").document(cleanId)
         try {
             val existingVault = runCatching { vaultRef.get().await() }.getOrNull()
@@ -1212,13 +1898,44 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             val existingVaultCreatedAt = existingVault?.takeIf { it.exists() }
                 ?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
 
-            val candidateHash = FirestoreCloudMappers.computeTicketHash(account.username, account.password)
-            val existingTicket = runCatching { db.collection("auth_tickets").document(candidateHash).get().await() }.getOrNull()
-            val existingTicketCreatedAt = existingTicket?.takeIf { it.exists() }
+            val plainHash = FirestoreCloudMappers.computeTicketHash(account.username, account.password)
+            val existingPlainTicket = runCatching { db.collection("auth_tickets").document(plainHash).get().await() }.getOrNull()
+            val plainBelongsElsewhere = existingPlainTicket != null &&
+                existingPlainTicket.exists() &&
+                existingPlainTicket.getString("academyId") != targetAcademyId
+
+            val chosenTicketHash = if (plainBelongsElsewhere) {
+                if (account.role == UserRole.ADMIN) {
+                    FirestoreCloudMappers.computeScopedTicketHash(targetAcademyId, account.username, account.password)
+                } else {
+                    throw IllegalStateException("Username '${account.username}' pehle se kisi doosri academy mein istemal ho raha hai. Koi aur munfarid username rakhein.")
+                }
+            } else {
+                plainHash
+            }
+
+            val existingTargetTicket = if (chosenTicketHash == plainHash) {
+                existingPlainTicket
+            } else {
+                runCatching { db.collection("auth_tickets").document(chosenTicketHash).get().await() }.getOrNull()
+            }
+            val existingTicketCreatedAt = existingTargetTicket?.takeIf { it.exists() }
                 ?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
 
-            val (newTicketHash, ticketPayload) = FirestoreCloudMappers.buildAuthTicketPayload(account, adminUid, existingTicketCreatedAt)
-            val vaultPayload = FirestoreCloudMappers.buildVaultPayload(account.copy(id = cleanId), adminUid, newTicketHash, existingVaultCreatedAt)
+            val (newTicketHash, ticketPayload) = FirestoreCloudMappers.buildAuthTicketPayload(
+                account = account,
+                adminUid = adminUid,
+                existingCreatedAt = existingTicketCreatedAt,
+                academyId = targetAcademyId,
+                explicitTicketHash = chosenTicketHash
+            )
+            val vaultPayload = FirestoreCloudMappers.buildVaultPayload(
+                account = account.copy(id = cleanId),
+                adminUid = adminUid,
+                ticketHash = newTicketHash,
+                existingCreatedAt = existingVaultCreatedAt,
+                academyId = targetAcademyId
+            )
 
             // CRITICAL ORDER: Write new auth_ticket and vault FIRST, update active Admin session SECOND,
             // and delete oldTicketHash LAST so active Admin sessions are never prematurely revoked!
@@ -1232,7 +1949,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                     displayName = account.name.take(120).ifBlank { "Nazim-e-Aala (Admin)" },
                     role = UserRole.ADMIN,
                     ticketHash = newTicketHash,
-                    academyId = ACADEMY_ID
+                    academyId = targetAcademyId
                 )
                 writeUserSessionDocument(adminProfile)
                 updatedCallerProfile = adminProfile
@@ -1283,7 +2000,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             val studentIds = explicitStudentIds
                 ?: if (existing.exists()) existing.getStringList("studentIds") else emptyList()
             val createdAt = existing.takeIf { it.exists() }?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            classRef.set(FirestoreCloudMappers.buildClassPayload(academyClass.copy(id = cid), adminUid, studentIds, createdAt)).await()
+            classRef.set(FirestoreCloudMappers.buildClassPayload(academyClass.copy(id = cid), adminUid, studentIds, createdAt, currentAcademyId)).await()
             appendIdToAcademyDirectory("classIds", cid, 50)
         } catch (e: CancellationException) {
             throw e
@@ -1313,7 +2030,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         try {
             val existing = ref.get().await()
             val createdAt = existing.takeIf { it.exists() }?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            ref.set(FirestoreCloudMappers.buildTeacherPayload(teacher.copy(id = tid), adminUid, createdAt)).await()
+            ref.set(FirestoreCloudMappers.buildTeacherPayload(teacher.copy(id = tid), adminUid, createdAt, currentAcademyId)).await()
             appendIdToAcademyDirectory("teacherIds", tid, 60)
         } catch (e: CancellationException) {
             throw e
@@ -1366,7 +2083,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                     chIds,
                     payIds,
                     markIds,
-                    createdAt
+                    createdAt,
+                    currentAcademyId
                 )
             ).await()
 
@@ -1448,7 +2166,11 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                     ).await()
                 } else {
                     attRef.set(
-                        FirestoreCloudMappers.buildAttendancePayload(rec.copy(id = attId, studentId = sid), adminUid)
+                        FirestoreCloudMappers.buildAttendancePayload(
+                            rec.copy(id = attId, studentId = sid),
+                            adminUid,
+                            academyId = currentAcademyId
+                        )
                     ).await()
                 }
                 val studRef = db.collection("students").document(sid)
@@ -1519,7 +2241,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                     record.copy(id = pid, studentId = sid),
                     effectiveClassId,
                     effectiveAdminUid,
-                    createdAt
+                    createdAt,
+                    currentAcademyId
                 )
             ).await()
             if (existing == null || !existing.exists()) {
@@ -1587,7 +2310,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                     record.copy(id = lid, studentId = sid),
                     effectiveClassId,
                     effectiveAdminUid,
-                    createdAt
+                    createdAt,
+                    currentAcademyId
                 )
             ).await()
             if (existing == null || !existing.exists()) {
@@ -1655,7 +2379,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                     record.copy(id = lid, studentId = sid),
                     effectiveClassId,
                     effectiveAdminUid,
-                    createdAt
+                    createdAt,
+                    currentAcademyId
                 )
             ).await()
             if (existing == null || !existing.exists()) {
@@ -1723,7 +2448,11 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         )
         try {
             leaveRef.set(
-                FirestoreCloudMappers.buildLeaveRequestPayload(effectiveRequest, adminUid)
+                FirestoreCloudMappers.buildLeaveRequestPayload(
+                    effectiveRequest,
+                    adminUid,
+                    academyId = currentAcademyId
+                )
             ).await()
 
             val studRef = db.collection("students").document(sid)
@@ -1817,7 +2546,14 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             val existing = runCatching { chRef.get().await() }.getOrNull()
             val createdAt = existing?.takeIf { it.exists() }
                 ?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            chRef.set(FirestoreCloudMappers.buildChallanPayload(challan.copy(id = chId, studentId = sid), adminUid, createdAt)).await()
+            chRef.set(
+                FirestoreCloudMappers.buildChallanPayload(
+                    challan.copy(id = chId, studentId = sid),
+                    adminUid,
+                    createdAt,
+                    currentAcademyId
+                )
+            ).await()
             if (existing == null || !existing.exists()) {
                 val studRef = db.collection("students").document(sid)
                 val studSnap = studRef.get().await()
@@ -1923,7 +2659,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             )
 
             db.collection("fee_payments").document(payId)
-                .set(FirestoreCloudMappers.buildPaymentPayload(payment, adminUid))
+                .set(FirestoreCloudMappers.buildPaymentPayload(payment, adminUid, academyId = currentAcademyId))
                 .await()
 
             chRef.update(
@@ -1971,7 +2707,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             val existing = runCatching { payRef.get().await() }.getOrNull()
             val createdAt = existing?.takeIf { it.exists() }
                 ?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            payRef.set(FirestoreCloudMappers.buildPaymentPayload(payment.copy(id = pid), adminUid, createdAt)).await()
+            payRef.set(FirestoreCloudMappers.buildPaymentPayload(payment.copy(id = pid), adminUid, createdAt, currentAcademyId)).await()
             if (updatedChallan != null) {
                 upsertChallanCloud(updatedChallan, adminUid)
             }
@@ -2022,7 +2758,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         try {
             val existing = ref.get().await()
             val createdAt = existing.takeIf { it.exists() }?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            ref.set(FirestoreCloudMappers.buildFsPayload(record.copy(id = fsId), adminUid, createdAt)).await()
+            ref.set(FirestoreCloudMappers.buildFsPayload(record.copy(id = fsId), adminUid, createdAt, currentAcademyId)).await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -2055,7 +2791,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             val existing = runCatching { ref.get().await() }.getOrNull()
             val createdAt = existing?.takeIf { it.exists() }
                 ?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            ref.set(FirestoreCloudMappers.buildAnnouncementPayload(announcement.copy(id = annId), adminUid, createdAt)).await()
+            ref.set(FirestoreCloudMappers.buildAnnouncementPayload(announcement.copy(id = annId), adminUid, createdAt, currentAcademyId)).await()
             appendIdToAcademyDirectory("announcementIds", annId, 50)
         } catch (e: CancellationException) {
             throw e
@@ -2086,7 +2822,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             val existing = runCatching { ref.get().await() }.getOrNull()
             val createdAt = existing?.takeIf { it.exists() }
                 ?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            ref.set(FirestoreCloudMappers.buildHolidayPayload(holiday.copy(id = hid), adminUid, createdAt)).await()
+            ref.set(FirestoreCloudMappers.buildHolidayPayload(holiday.copy(id = hid), adminUid, createdAt, currentAcademyId)).await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -2115,7 +2851,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             val existing = runCatching { ref.get().await() }.getOrNull()
             val createdAt = existing?.takeIf { it.exists() }
                 ?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            ref.set(FirestoreCloudMappers.buildExamPayload(exam.copy(id = exId), adminUid, createdAt)).await()
+            ref.set(FirestoreCloudMappers.buildExamPayload(exam.copy(id = exId), adminUid, createdAt, currentAcademyId)).await()
             appendIdToAcademyDirectory("examIds", exId, 200)
         } catch (e: CancellationException) {
             throw e
@@ -2176,18 +2912,33 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             }
 
             if (existing != null && existing.exists()) {
-                // Use restricted update field set so both Admin & Assigned Teacher pass security rules cleanly
-                ref.update(
-                    mapOf(
-                        "obtainedMarks" to obtained,
-                        "grade" to computedGrade.take(40),
-                        "isAbsent" to mark.isAbsent,
-                        "remarks" to mark.remarks.trim().take(300),
-                        "gradedByTeacherId" to mark.gradedByTeacherId.take(128).ifBlank { "Teacher" },
-                        "gradedByTeacherName" to mark.gradedByTeacherName.take(120).ifBlank { "Academy Ustad" },
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                if (mkId.startsWith("mark_aiq_") && mark.gradedByTeacherId == "ai_quiz_bot") {
+                    ref.update(
+                        mapOf(
+                            "obtainedMarks" to obtained,
+                            "totalMarks" to total,
+                            "passingMarks" to passing,
+                            "grade" to computedGrade.take(40),
+                            "isAbsent" to mark.isAbsent,
+                            "remarks" to mark.remarks.trim().take(300),
+                            "gradedByTeacherName" to mark.gradedByTeacherName.take(120).ifBlank { "AI Islamic Quiz" },
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    // Use restricted update field set so both Admin & Assigned Teacher pass security rules cleanly
+                    ref.update(
+                        mapOf(
+                            "obtainedMarks" to obtained,
+                            "grade" to computedGrade.take(40),
+                            "isAbsent" to mark.isAbsent,
+                            "remarks" to mark.remarks.trim().take(300),
+                            "gradedByTeacherId" to mark.gradedByTeacherId.take(128).ifBlank { "Teacher" },
+                            "gradedByTeacherName" to mark.gradedByTeacherName.take(120).ifBlank { "Academy Ustad" },
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             } else {
                 val normalized = mark.copy(
                     id = mkId,
@@ -2199,7 +2950,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                     passingMarks = passing,
                     grade = computedGrade
                 )
-                ref.set(FirestoreCloudMappers.buildExamMarkPayload(normalized, adminUid)).await()
+                ref.set(FirestoreCloudMappers.buildExamMarkPayload(normalized, adminUid, academyId = currentAcademyId)).await()
             }
 
             val studRef = db.collection("students").document(sid)
@@ -2250,6 +3001,37 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun upsertAiQuizAttemptCloud(attempt: AiQuizAttempt, callerUid: String) {
+        val aid = sanitizeId(attempt.id)
+        val ref = db.collection("ai_quiz_attempts").document(aid)
+        try {
+            val adminUid = resolveAcademyAdminUid(callerUid)
+            val normalized = attempt.copy(
+                id = aid,
+                submittedByUid = attempt.submittedByUid.ifBlank { callerUid }
+            )
+            ref.set(FirestoreCloudMappers.buildAiQuizAttemptPayload(normalized, adminUid, currentAcademyId)).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+            throw e
+        }
+    }
+
+    suspend fun deleteAiQuizAttemptCloud(attemptId: String) {
+        val aid = sanitizeId(attemptId)
+        val ref = db.collection("ai_quiz_attempts").document(aid)
+        try {
+            ref.delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, ref.path)
+            throw e
+        }
+    }
+
     private suspend fun addStudentToClass(classId: String, studentId: String) {
         val ref = db.collection("classes").document(classId)
         val snap = runCatching { ref.get().await() }.getOrNull() ?: return
@@ -2267,15 +3049,18 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
     }
 
     private suspend fun appendIdToAcademyDirectory(field: String, id: String, maxItems: Int) {
-        val ref = db.collection("academies").document(ACADEMY_ID)
+        val acadId = sanitizeId(currentAcademyId.ifBlank { ACADEMY_ID })
+        val ref = db.collection("academies").document(acadId)
         val snap = runCatching { ref.get().await() }.getOrNull() ?: return
         if (!snap.exists()) return
-        val updated = (listOf(id) + snap.getStringList(field)).distinct().take(maxItems)
+        val current = snap.getStringList(field)
+        val updated = if (id in current) current else (current + id).takeLast(maxItems)
         ref.update(mapOf(field to updated, "updatedAt" to FieldValue.serverTimestamp())).await()
     }
 
     private suspend fun removeIdFromAcademyDirectory(field: String, id: String) {
-        val ref = db.collection("academies").document(ACADEMY_ID)
+        val acadId = sanitizeId(currentAcademyId.ifBlank { ACADEMY_ID })
+        val ref = db.collection("academies").document(acadId)
         val snap = runCatching { ref.get().await() }.getOrNull() ?: return
         if (!snap.exists()) return
         val updated = snap.getStringList(field).filter { it != id }
@@ -2290,7 +3075,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             val payload = FirestoreCloudMappers.buildNotificationPayload(
                 n = notification.copy(id = nid),
                 adminUid = adminUid,
-                actorUid = callerUid
+                actorUid = callerUid,
+                academyId = currentAcademyId
             )
             ref.set(payload).await()
         } catch (e: CancellationException) {
@@ -2342,7 +3128,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                         FirestoreCloudMappers.buildOnlineClassPayload(
                             s = session.copy(id = sid, classId = cid),
                             adminUid = existingAdminUid,
-                            existingCreatedAt = createdAt
+                            existingCreatedAt = createdAt,
+                            academyId = currentAcademyId
                         )
                     ).await()
                 }
@@ -2351,7 +3138,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 ref.set(
                     FirestoreCloudMappers.buildOnlineClassPayload(
                         s = session.copy(id = sid, classId = cid, createdByRole = safeCreatorRole),
-                        adminUid = adminUid
+                        adminUid = adminUid,
+                        academyId = currentAcademyId
                     )
                 ).await()
             }
@@ -2498,7 +3286,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 ref.set(
                     FirestoreCloudMappers.buildClassroomRoomStatePayload(
                         state = state.copy(sessionId = sid),
-                        adminUid = adminUid
+                        adminUid = adminUid,
+                        academyId = currentAcademyId
                     )
                 ).await()
             }
@@ -2543,7 +3332,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 ref.set(
                     FirestoreCloudMappers.buildClassroomParticipantPayload(
                         p = participant.copy(uid = uid, sessionId = sid),
-                        adminUid = adminUid
+                        adminUid = adminUid,
+                        academyId = currentAcademyId
                     )
                 ).await()
             }
@@ -2583,7 +3373,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             ref.set(
                 FirestoreCloudMappers.buildClassroomMessagePayload(
                     m = message.copy(id = mid, sessionId = sid, senderUid = sanitizeId(callerUid)),
-                    adminUid = adminUid
+                    adminUid = adminUid,
+                    academyId = currentAcademyId
                 )
             ).await()
         } catch (e: CancellationException) {
@@ -2609,7 +3400,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             ref.set(
                 FirestoreCloudMappers.buildClassroomStrokePayload(
                     st = stroke.copy(id = stId, sessionId = sid, authorUid = sanitizeId(callerUid)),
-                    adminUid = adminUid
+                    adminUid = adminUid,
+                    academyId = currentAcademyId
                 )
             ).await()
         } catch (e: CancellationException) {
@@ -2653,7 +3445,8 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             ref.set(
                 FirestoreCloudMappers.buildClassroomSignalPayload(
                     sig = signal.copy(id = sigId, sessionId = sid, fromUid = sanitizeId(callerUid)),
-                    adminUid = adminUid
+                    adminUid = adminUid,
+                    academyId = currentAcademyId
                 )
             ).await()
         } catch (e: CancellationException) {
@@ -2685,10 +3478,12 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
         profile: CloudUserProfile
     ): List<AcademyNotification> {
         val results = linkedMapOf<String, AcademyNotification>()
+        val academyId = sanitizeId(profile.academyId.ifBlank { currentAcademyId })
+        currentAcademyId = academyId
         try {
             when (profile.role) {
                 UserRole.ADMIN -> {
-                    val adminUid = resolveAcademyAdminUid(uid)
+                    val adminUid = resolveAcademyAdminUid(uid, academyId)
                     val snap = db.collection("notifications")
                         .whereEqualTo("adminUid", adminUid)
                         .get()
@@ -2699,7 +3494,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 UserRole.TEACHER -> {
                     runCatching {
                         db.collection("notifications")
-                            .whereArrayContains("recipientScopes", "${ACADEMY_ID}_BROADCAST_TEACHER")
+                            .whereArrayContains("recipientScopes", "${academyId}_BROADCAST_TEACHER")
                             .get()
                             .await()
                             .documents.mapNotNull { it.toAcademyNotification() }
@@ -2733,7 +3528,7 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
                 UserRole.PARENT -> {
                     runCatching {
                         db.collection("notifications")
-                            .whereArrayContains("recipientScopes", "${ACADEMY_ID}_BROADCAST_PARENT")
+                            .whereArrayContains("recipientScopes", "${academyId}_BROADCAST_PARENT")
                             .get()
                             .await()
                             .documents.mapNotNull { it.toAcademyNotification() }
@@ -2760,5 +3555,82 @@ class FirestoreCloudRepository(private val db: FirebaseFirestore) {
             handleFirestoreError(e, OperationType.LIST, "notifications")
         }
         return results.values.sortedByDescending { it.createdAt }
+    }
+
+    // --- Online BISE-Style Roll No. Board Results (`board_results/{resultId}`, `get` only) ---
+
+    suspend fun upsertBoardResultCloud(summary: BoardResultSummary, callerUid: String) {
+        val effectiveAcademyId = sanitizeId(summary.academyId.ifBlank { currentAcademyId })
+        val adminUid = resolveAcademyAdminUid(callerUid, effectiveAcademyId)
+        val docId = FirestoreCloudMappers.boardResultDocId(effectiveAcademyId, summary.rollNumber)
+        val ref = db.collection("board_results").document(docId)
+        try {
+            val existing = runCatching { ref.get().await() }.getOrNull()
+            val createdAt = existing?.takeIf { it.exists() }
+                ?.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ref.set(
+                FirestoreCloudMappers.buildBoardResultPayload(
+                    summary = summary.copy(resultId = docId, academyId = effectiveAcademyId),
+                    adminUid = adminUid,
+                    existingCreatedAt = createdAt
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+        }
+    }
+
+    suspend fun deleteBoardResultCloud(academyId: String, rollNumber: String) {
+        val effectiveAcademyId = sanitizeId(academyId.ifBlank { currentAcademyId })
+        val docId = FirestoreCloudMappers.boardResultDocId(effectiveAcademyId, rollNumber)
+        val ref = db.collection("board_results").document(docId)
+        try {
+            ref.delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, ref.path)
+        }
+    }
+
+    suspend fun lookupBoardResultByRollNoCloud(
+        rollNumber: String,
+        preferredAcademyIds: List<String> = emptyList(),
+        strictSingleAcademy: Boolean = false
+    ): Result<BoardResultSummary?> {
+        val cleanRoll = rollNumber.trim().uppercase(Locale.US)
+        if (cleanRoll.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter a valid Roll Number."))
+        }
+        val baseIds = if (strictSingleAcademy) {
+            preferredAcademyIds.ifEmpty { listOf(currentAcademyId) }
+        } else {
+            preferredAcademyIds + listOf(currentAcademyId, ACADEMY_ID)
+        }
+        val candidates = baseIds
+            .map { sanitizeId(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        return try {
+            for (acadId in candidates) {
+                val docId = FirestoreCloudMappers.boardResultDocId(acadId, cleanRoll)
+                val ref = db.collection("board_results").document(docId)
+                val snap = runCatching { ref.get().await() }.getOrNull()
+                if (snap != null && snap.exists()) {
+                    val summary = snap.toBoardResultSummary()
+                    if (summary != null) {
+                        return Result.success(summary)
+                    }
+                }
+            }
+            Result.success(null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, "board_results/${sanitizeId(cleanRoll)}")
+            Result.failure(e)
+        }
     }
 }

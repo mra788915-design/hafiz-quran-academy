@@ -31,6 +31,13 @@ import com.example.ui.components.PortalMenuGridCard
 import com.example.ui.components.PortalWelcomeBanner
 import com.example.ui.components.StaggeredAnimatedReveal
 import com.example.ui.theme.EmeraldDeep
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptivePurpleBg
+import com.example.ui.theme.adaptivePurpleFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
 import java.text.NumberFormat
 import java.util.*
 
@@ -40,6 +47,7 @@ fun AdminDashboardScreen(
     onNavigateTab: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     val currentUser by viewModel.currentUser.collectAsState()
     val metrics by viewModel.dashboardMetrics.collectAsState()
     val payments by viewModel.payments.collectAsState(initial = emptyList())
@@ -52,10 +60,11 @@ fun AdminDashboardScreen(
     val allClasses by viewModel.classes.collectAsState(initial = emptyList())
     val allChallans by viewModel.challans.collectAsState(initial = emptyList())
     val holidays by viewModel.holidays.collectAsState(initial = emptyList())
-    val settings = viewModel.repository.settings
+    val settings by viewModel.academySettings.collectAsState()
     val formatter = remember { NumberFormat.getNumberInstance(Locale.US) }
     var showChangeAdminDialog by remember { mutableStateOf(false) }
     var showGlobalSearchDialog by remember { mutableStateOf(false) }
+    var showAcademyPaymentSettingsDialog by remember { mutableStateOf(false) }
 
     val teacherLoginsCount = remember(userAccounts) { userAccounts.count { it.role == UserRole.TEACHER } }
     val parentLoginsCount = remember(userAccounts) { userAccounts.count { it.role == UserRole.PARENT } }
@@ -84,13 +93,56 @@ fun AdminDashboardScreen(
         item {
             StaggeredAnimatedReveal(index = 0) {
                 PortalWelcomeBanner(
-                    greetingName = currentUser.name.ifBlank { "Principal / Nazim" },
+                    greetingName = "${settings.academyName} • ${currentUser.name.ifBlank { "Principal" }}",
                     contextPillLabel = "Admin Login (@${currentUser.username.ifBlank { "admin" }})",
-                    subtitle = "Today Att: $animatedAttPct% (${metrics.todayAttendancePresent}/${metrics.todayAttendanceTotal}) • JazzCash: ${settings.jazzCashNumber}",
+                    subtitle = "Today Att: $animatedAttPct% (${metrics.todayAttendancePresent}/${metrics.todayAttendanceTotal}) • EP: ${settings.easyPaisaNumber} • JC: ${settings.jazzCashNumber}",
                     gradientColors = listOf(EmeraldDeep, Color(0xFF0F766E), Color(0xFF1D4ED8)),
                     onContextPillClick = { showChangeAdminDialog = true },
                     contextPillTag = "dashboard_change_admin_login_btn"
                 )
+            }
+        }
+
+        // Academy & Payment Options Configuration Card (Per-Admin Customizable)
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { showAcademyPaymentSettingsDialog = true }
+                    .testTag("dashboard_academy_payment_settings_btn")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AccountBalanceWallet,
+                        contentDescription = "Academy & Payment Settings",
+                        tint = EmeraldDeep
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Academy & Payment Options (ادائیگی سیٹنگز)",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "${settings.onlineAccountTitle} • EasyPaisa: ${settings.easyPaisaNumber} | JazzCash: ${settings.jazzCashNumber}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { showAcademyPaymentSettingsDialog = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("Edit")
+                    }
+                }
             }
         }
 
@@ -296,8 +348,8 @@ fun AdminDashboardScreen(
                     value = "$animatedAttPct%",
                     subtitle = "${metrics.todayAttendancePresent} Present • ${metrics.pendingLeavesCount} Leaves",
                     icon = Icons.Default.FactCheck,
-                    containerColor = Color(0xFFD1FAE5),
-                    contentColor = Color(0xFF064E3B),
+                    containerColor = adaptiveSuccessBg(isDark),
+                    contentColor = adaptiveSuccessFg(isDark),
                     modifier = Modifier.weight(1f),
                     onClick = { onNavigateTab(3) }
                 )
@@ -330,8 +382,8 @@ fun AdminDashboardScreen(
                     value = "Rs. ${formatter.format(metrics.totalFeesCollected)}",
                     subtitle = "Billed: Rs. ${formatter.format(metrics.totalFeesBilled)}",
                     icon = Icons.Default.AccountBalanceWallet,
-                    containerColor = Color(0xFFEDE9FE),
-                    contentColor = Color(0xFF4C1D95),
+                    containerColor = adaptivePurpleBg(isDark),
+                    contentColor = adaptivePurpleFg(isDark),
                     modifier = Modifier.weight(1f),
                     onClick = { onNavigateTab(4) }
                 )
@@ -340,8 +392,8 @@ fun AdminDashboardScreen(
                     value = "Rs. ${formatter.format(metrics.totalFeesOutstanding)}",
                     subtitle = "${metrics.unpaidChallansCount} Unpaid Challans",
                     icon = Icons.Default.WarningAmber,
-                    containerColor = Color(0xFFFEE2E2),
-                    contentColor = Color(0xFF991B1B),
+                    containerColor = adaptiveErrorBg(isDark),
+                    contentColor = adaptiveErrorFg(isDark),
                     modifier = Modifier.weight(1f),
                     onClick = { onNavigateTab(4) }
                 )
@@ -398,13 +450,13 @@ fun AdminDashboardScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFFD1FAE5)),
+                                    .background(adaptiveSuccessBg(isDark)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.ReceiptLong,
                                     contentDescription = null,
-                                    tint = Color(0xFF065F46),
+                                    tint = adaptiveSuccessFg(isDark),
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -422,13 +474,13 @@ fun AdminDashboardScreen(
                         }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = Color(0xFFDCFCE7)
+                            color = adaptiveSuccessBg(isDark)
                         ) {
                             Text(
                                 text = "+ Rs. ${formatter.format(payment.amount)}",
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF15803D)
+                                    color = adaptiveSuccessFg(isDark)
                                 ),
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
@@ -466,6 +518,16 @@ fun AdminDashboardScreen(
             onlineClasses = onlineClasses,
             onNavigateTab = onNavigateTab,
             onDismiss = { showGlobalSearchDialog = false }
+        )
+    }
+
+    if (showAcademyPaymentSettingsDialog) {
+        AcademyPaymentSettingsDialog(
+            initialSettings = settings,
+            onDismiss = { showAcademyPaymentSettingsDialog = false },
+            onSave = { updated, onDone ->
+                viewModel.saveAcademySettings(updated, onDone)
+            }
         )
     }
 }

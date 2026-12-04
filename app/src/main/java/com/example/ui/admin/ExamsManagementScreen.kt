@@ -1,5 +1,6 @@
 package com.example.ui.admin
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -24,9 +25,21 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.models.*
 import com.example.ui.AcademyViewModel
 import com.example.ui.components.AnimatedPillTabRow
+import com.example.ui.components.BoardResultSearchScreen
 import com.example.ui.components.EmptyPlaceholderCard
 import com.example.ui.components.PortalTabSpec
 import com.example.ui.components.StatusBadge
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveInfoBg
+import com.example.ui.theme.adaptiveInfoFg
+import com.example.ui.theme.adaptivePurpleBg
+import com.example.ui.theme.adaptivePurpleFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import com.example.util.ExamReportPdfGenerator
 import java.text.SimpleDateFormat
 import java.util.*
@@ -42,7 +55,7 @@ fun ExamsManagementScreen(
     val classes by viewModel.classes.collectAsState(initial = emptyList())
     val allStudents by viewModel.students.collectAsState(initial = emptyList())
     val activeStudents by viewModel.activeStudents.collectAsState(initial = emptyList())
-    val settings = viewModel.repository.settings
+    val settings by viewModel.academySettings.collectAsState()
 
     var subTab by remember { mutableStateOf(0) } // 0: Exams & Marks, 1: Student Result Cards
     var typeFilter by remember { mutableStateOf<ExamType?>(null) }
@@ -58,6 +71,18 @@ fun ExamsManagementScreen(
         mutableStateOf(allStudents.firstOrNull())
     }
     var cardTypeFilter by remember { mutableStateOf<ExamType?>(null) }
+    var showBoardResultSearch by remember { mutableStateOf(false) }
+
+    if (showBoardResultSearch) {
+        BackHandler { showBoardResultSearch = false }
+        BoardResultSearchScreen(
+            viewModel = viewModel,
+            onBackClick = { showBoardResultSearch = false },
+            suggestedStudents = allStudents,
+            modifier = modifier
+        )
+        return
+    }
 
     val filteredExams = remember(exams, typeFilter, classFilterId) {
         exams.filter { ex ->
@@ -108,6 +133,26 @@ fun ExamsManagementScreen(
                 selectedIndex = subTab,
                 onSelectTab = { subTab = it }
             )
+
+            FilledTonalButton(
+                onClick = {
+                    viewModel.resetBoardResultLookup()
+                    showBoardResultSearch = true
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .heightIn(min = 48.dp)
+                    .testTag("open_board_result_btn")
+            ) {
+                Icon(Icons.Default.WorkspacePremium, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "آن لائن بورڈ رزلٹ کارڈ (رول نمبر سرچ)",
+                    fontWeight = FontWeight.Bold
+                )
+            }
 
             if (subTab == 0) {
                 // Type & Class Filters
@@ -448,6 +493,20 @@ private fun AdminExamCardItem(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ExamTypeBadge(exam.examType)
+                        if (exam.id.startsWith("aiq_") || exam.createdByAdminName == "AI Islamic Quiz") {
+                            val isDark = LocalIsDarkTheme.current
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = adaptivePurpleBg(isDark)
+                            ) {
+                                Text(
+                                    text = "AI Quiz Auto-Grade",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = adaptivePurpleFg(isDark),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = exam.examDate,
                             style = MaterialTheme.typography.labelSmall,
@@ -589,10 +648,11 @@ private fun AdminExamCardItem(
 
 @Composable
 fun ExamTypeBadge(examType: ExamType) {
+    val isDark = LocalIsDarkTheme.current
     val (bg, fg) = when (examType) {
-        ExamType.TEST -> Color(0xFFE0F2FE) to Color(0xFF0369A1)
-        ExamType.MID_EXAM -> Color(0xFFFEF3C7) to Color(0xFF92400E)
-        ExamType.FINAL_EXAM -> Color(0xFFEDE9FE) to Color(0xFF5B21B6)
+        ExamType.TEST -> adaptiveInfoBg(isDark) to adaptiveInfoFg(isDark)
+        ExamType.MID_EXAM -> adaptiveWarningBg(isDark) to adaptiveWarningFg(isDark)
+        ExamType.FINAL_EXAM -> adaptivePurpleBg(isDark) to adaptivePurpleFg(isDark)
     }
     StatusBadge(text = examType.shortLabel.uppercase(Locale.US), containerColor = bg, contentColor = fg)
 }
@@ -606,6 +666,9 @@ fun StudentOverallPerformanceSummaryCard(
     printButtonTag: String,
     shareButtonTag: String
 ) {
+    val isDark = LocalIsDarkTheme.current
+    val cardBg = adaptiveSuccessBg(isDark)
+    val cardFg = adaptiveSuccessFg(isDark)
     val appeared = remember(marks) { marks.filter { !it.isAbsent } }
     val totalObtained = remember(appeared) { appeared.sumOf { it.obtainedMarks } }
     val totalMax = remember(marks) { marks.sumOf { it.totalMarks } }
@@ -623,7 +686,7 @@ fun StudentOverallPerformanceSummaryCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFD1E7DD))
+        colors = CardDefaults.cardColors(containerColor = cardBg)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -635,15 +698,15 @@ fun StudentOverallPerformanceSummaryCard(
                     Text(
                         text = student.fullName,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFF0F5132)
+                        color = cardFg
                     )
                     Text(
                         text = "Adm #${student.admissionNumber} • ${student.className}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF0F5132).copy(alpha = 0.85f)
+                        color = cardFg.copy(alpha = 0.85f)
                     )
                 }
-                StatusBadge(overallGrade, Color(0xFF0B4F32), Color.White)
+                StatusBadge(overallGrade, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -652,27 +715,27 @@ fun StudentOverallPerformanceSummaryCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    Text("Aggregate", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0F5132))
+                    Text("Aggregate", style = MaterialTheme.typography.labelSmall, color = cardFg)
                     Text(
                         text = "${totalObtained.toInt()} / ${totalMax.toInt()}",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFF0F5132)
+                        color = cardFg
                     )
                 }
                 Column {
-                    Text("Percentage", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0F5132))
+                    Text("Percentage", style = MaterialTheme.typography.labelSmall, color = cardFg)
                     Text(
                         text = String.format(Locale.US, "%.1f%%", pct),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFF0F5132)
+                        color = cardFg
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("Exams (${marks.size})", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0F5132))
+                    Text("Exams (${marks.size})", style = MaterialTheme.typography.labelSmall, color = cardFg)
                     Text(
                         text = "$passed Pass • $failed Fail • $absent AB",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFF0F5132)
+                        color = cardFg
                     )
                 }
             }
@@ -687,7 +750,10 @@ fun StudentOverallPerformanceSummaryCard(
                     modifier = Modifier
                         .weight(1f)
                         .testTag(printButtonTag),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0B4F32))
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
                     Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -710,12 +776,13 @@ fun StudentExamMarkRowCard(
     showStudentHeader: Boolean = false,
     onDelete: (() -> Unit)? = null
 ) {
+    val isDark = LocalIsDarkTheme.current
     val pct = if (mark.isAbsent) 0.0 else ExamGradeHelper.computePercentage(mark.obtainedMarks, mark.totalMarks)
     val passed = !mark.isAbsent && mark.obtainedMarks >= mark.passingMarks
     val (statusLabel, badgeBg, badgeFg) = when {
-        mark.isAbsent -> Triple("ABSENT", Color(0xFFFEF3C7), Color(0xFF92400E))
-        passed -> Triple("PASS", Color(0xFFD1E7DD), Color(0xFF0F5132))
-        else -> Triple("FAIL", Color(0xFFFEE2E2), Color(0xFF991B1B))
+        mark.isAbsent -> Triple("ABSENT", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+        passed -> Triple("PASS", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+        else -> Triple("FAIL", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
     }
 
     Card(
@@ -1117,10 +1184,11 @@ fun UploadBatchExamMarksDialog(
                                             )
                                         }
                                         if (previewGrade != null) {
+                                            val isDark = LocalIsDarkTheme.current
                                             StatusBadge(
                                                 text = previewGrade,
-                                                containerColor = if (isAbsent) Color(0xFFFEF3C7) else Color(0xFFD1E7DD),
-                                                contentColor = if (isAbsent) Color(0xFF92400E) else Color(0xFF0F5132)
+                                                containerColor = if (isAbsent) adaptiveWarningBg(isDark) else adaptiveSuccessBg(isDark),
+                                                contentColor = if (isAbsent) adaptiveWarningFg(isDark) else adaptiveSuccessFg(isDark)
                                             )
                                         }
                                     }

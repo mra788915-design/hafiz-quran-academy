@@ -18,6 +18,7 @@ import com.example.data.models.Student
 import com.example.data.models.StudentStatus
 import com.example.data.models.UserRole
 import com.example.data.remote.FirestoreCloudMappers
+import com.example.data.remote.FirestoreCloudMappers.toAcademySettings
 import com.example.data.remote.FirestoreCloudRepository
 import com.example.util.CertificatePrintHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -25,6 +26,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -983,8 +985,82 @@ class FirestoreCloudRepositoryRuleTest : FirestoreEmulatorTestBase() {
         }
     }
 
+    @Test
+    fun secondGoogleAdmin_getsIsolatedEmptyAcademy_andCustomPaymentSettings(): Unit = runBlocking {
+        ensureAdminBootstrapped()
+
+        val secondEmail = "second_admin_${UUID.randomUUID().toString().replace("-", "").take(6)}@academy.edu"
+        val secondAdminUid = signInTestUser(secondEmail)
+        val secondRepo = FirestoreCloudRepository(firestore)
+        val secondProfile = withTimeout(DEFAULT_TIMEOUT_MS) {
+            secondRepo.authenticateAndClaimSession(
+                uid = secondAdminUid,
+                email = secondEmail,
+                usernameInput = "second.admin",
+                passwordInput = "Sec@1234",
+                requiredRole = UserRole.ADMIN
+            ).getOrThrow()
+        }
+
+        assertEquals("acad_$secondAdminUid", secondProfile.academyId)
+        assertTrue(secondProfile.academyId != "hqa_main")
+
+        val isolatedStudents = withTimeout(FLOW_TIMEOUT_MS) {
+            secondRepo.observeAdminStudents(secondAdminUid).first()
+        }
+        assertTrue("Second Admin should start with zero students", isolatedStudents.isEmpty())
+
+        // Cross-academy read of hqa_main student must be denied
+        val crossRead = withTimeout(DEFAULT_TIMEOUT_MS) {
+            secondRepo.getStudentById("std_bilal_0101")
+        }
+        assertTrue("Second Admin must NOT read hqa_main student", crossRead.isFailure)
+        val fsEx = crossRead.exceptionOrNull()?.unwrapFirestoreException()
+        assertNotNull(fsEx)
+        assertEquals(FirebaseFirestoreException.Code.PERMISSION_DENIED, fsEx?.code)
+
+        // Custom Academy & Payment Settings save only for secondProfile.academyId
+        val customSettings = com.example.data.models.AcademySettings(
+            academyName = "Al-Noor Quran Center",
+            tagline = "Custom Isolated Academy",
+            phone = "03001112233",
+            email = secondEmail,
+            address = "Islamabad",
+            easyPaisaNumber = "03121234567",
+            jazzCashNumber = "03009876543",
+            onlineAccountTitle = "QARI IMRAN KHAN",
+            easyPaisaIban = "PK99TEST0000111122223333",
+            bankName = "Meezan Bank",
+            bankAccountTitle = "Al-Noor Trust",
+            bankAccountNumber = "01020304050607",
+            paymentInstructions = "Send slip screenshot after transfer",
+            authorizedSignatory = "Qari Imran",
+            easyPaisaRaastQrPayload = ""
+        )
+        val updateRes = withTimeout(DEFAULT_TIMEOUT_MS) {
+            secondRepo.updateAcademySettingsCloud(secondProfile.academyId, customSettings)
+        }
+        assertTrue("Custom payment update failed: ${updateRes.exceptionOrNull()}", updateRes.isSuccess)
+
+        val fetchedOwn = withTimeout(DEFAULT_TIMEOUT_MS) {
+            firestore.collection("academies").document(secondProfile.academyId).get().await().toAcademySettings()
+        }
+        assertEquals("Al-Noor Quran Center", fetchedOwn?.academyName)
+        assertEquals("03121234567", fetchedOwn?.easyPaisaNumber)
+        assertEquals("03009876543", fetchedOwn?.jazzCashNumber)
+        assertEquals("PK99TEST0000111122223333", fetchedOwn?.easyPaisaIban)
+
+        // Verify hqa_main owner settings were NOT overwritten
+        signInTestUser(ADMIN_EMAIL)
+        val mainSettings = withTimeout(DEFAULT_TIMEOUT_MS) {
+            firestore.collection("academies").document("hqa_main").get().await().toAcademySettings()
+        }
+        assertEquals("03493895409", mainSettings?.easyPaisaNumber)
+        assertEquals("MUHAMMAD RIZWAN", mainSettings?.onlineAccountTitle)
+    }
+
     private companion object {
-        const val ADMIN_EMAIL = "admin_test@hqa.edu"
+        const val ADMIN_EMAIL = "mra788915@gmail.com"
         const val TEACHER_EMAIL = "qari_test@hqa.edu"
         const val PARENT_1_EMAIL = "farooq_test@hqa.edu"
         const val PARENT_2_EMAIL = "asad_test@hqa.edu"

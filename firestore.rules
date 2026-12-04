@@ -99,13 +99,13 @@ service cloud.firestore {
     }
 
     function isEnrolledInAcademy(academyId) {
-      return isBootstrappedAdminEmail() ||
+      return (academyId == 'hqa_main' && isBootstrappedAdminEmail()) ||
              isAcademyOwnerUid(academyId) ||
              (hasUserSession() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.academyId == academyId);
     }
 
     function isAdminInAcademy(academyId) {
-      return isBootstrappedAdminEmail() ||
+      return (academyId == 'hqa_main' && isBootstrappedAdminEmail()) ||
              isAcademyOwnerUid(academyId) ||
              (hasUserSession() && checkAdminSession(request.auth.uid, academyId));
     }
@@ -129,6 +129,34 @@ service cloud.firestore {
 
     function isParentOfStudent(academyId, studentId) {
       return hasUserSession() && checkParentStudentSession(request.auth.uid, academyId, studentId);
+    }
+
+    function callerAcademyId() {
+      return hasUserSession()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.academyId
+        : (exists(/databases/$(database)/documents/academies/$('acad_' + request.auth.uid))
+            ? ('acad_' + request.auth.uid)
+            : 'hqa_main');
+    }
+
+    function isCallerEnrolled() {
+      return isEnrolledInAcademy(callerAcademyId());
+    }
+
+    function isCallerAdmin() {
+      return isAdminInAcademy(callerAcademyId());
+    }
+
+    function isCallerTeacher() {
+      return isTeacherInAcademy(callerAcademyId());
+    }
+
+    function isCallerTeacherWithId(teacherId) {
+      return isTeacherWithId(callerAcademyId(), teacherId);
+    }
+
+    function isCallerParentOfStudent(studentId) {
+      return isParentOfStudent(callerAcademyId(), studentId);
     }
 
     // --- Entity Validation Blueprints ---
@@ -161,11 +189,14 @@ service cloud.firestore {
         checkTicketClaim(data.ticketHash, data)
       ) || (
         data.role == 'ADMIN' &&
-        data.academyId == 'hqa_main' &&
         data.teacherId == '' &&
         data.assignedClassIds.size() == 0 &&
-        data.linkedStudentIds.size() == 0 &&
-        (!exists(/databases/$(database)/documents/academies/hqa_main) || isBootstrappedAdminEmail() || isAcademyOwnerUid('hqa_main'))
+        data.linkedStudentIds.size() == 0 && (
+          (data.academyId == 'hqa_main' &&
+           (!exists(/databases/$(database)/documents/academies/hqa_main) || isBootstrappedAdminEmail() || isAcademyOwnerUid('hqa_main'))) ||
+          (data.academyId == ('acad_' + request.auth.uid) &&
+           (!exists(/databases/$(database)/documents/academies/$(data.academyId)) || isAcademyOwnerUid(data.academyId)))
+        )
       );
     }
 
@@ -177,6 +208,16 @@ service cloud.firestore {
              isValidBoundedStr(data.jazzCashNumber, 1, 30) &&
              isValidBoundedStr(data.onlineAccountTitle, 1, 120) &&
              isValidBoundedStr(data.easyPaisaIban, 1, 40) &&
+             (!('tagline' in data) || isValidBoundedStr(data.tagline, 0, 200)) &&
+             (!('phone' in data) || isValidBoundedStr(data.phone, 0, 40)) &&
+             (!('email' in data) || isValidBoundedStr(data.email, 0, 120)) &&
+             (!('address' in data) || isValidBoundedStr(data.address, 0, 250)) &&
+             (!('bankAccountTitle' in data) || isValidBoundedStr(data.bankAccountTitle, 0, 140)) &&
+             (!('bankName' in data) || isValidBoundedStr(data.bankName, 0, 120)) &&
+             (!('bankAccountNumber' in data) || isValidBoundedStr(data.bankAccountNumber, 0, 120)) &&
+             (!('paymentInstructions' in data) || isValidBoundedStr(data.paymentInstructions, 0, 500)) &&
+             (!('authorizedSignatory' in data) || isValidBoundedStr(data.authorizedSignatory, 0, 120)) &&
+             (!('easyPaisaRaastQrPayload' in data) || isValidBoundedStr(data.easyPaisaRaastQrPayload, 0, 500)) &&
              isValidIdList(data.classIds, 50) &&
              isValidIdList(data.teacherIds, 60) &&
              isValidIdList(data.studentIds, 300) &&
@@ -726,6 +767,72 @@ service cloud.firestore {
              isValidTimestampPair(data);
     }
 
+    function isAiQuizExamPayload(examId, data) {
+      return examId.matches('^aiq_.*') &&
+             data.examType == 'TEST' &&
+             data.createdByAdminName == 'AI Islamic Quiz' &&
+             exists(/databases/$(database)/documents/academies/$(data.academyId)) &&
+             data.adminUid == get(/databases/$(database)/documents/academies/$(data.academyId)).data.adminUid;
+    }
+
+    function isAiQuizMarkPayload(markId, data) {
+      return markId.matches('^mark_aiq_.*') &&
+             data.examId.matches('^aiq_.*') &&
+             data.examType == 'TEST' &&
+             data.gradedByTeacherId == 'ai_quiz_bot' &&
+             exists(/databases/$(database)/documents/academies/$(data.academyId)) &&
+             data.adminUid == get(/databases/$(database)/documents/academies/$(data.academyId)).data.adminUid;
+    }
+
+    function isValidAiQuizAttempt(data) {
+      return isValidId(data.attemptId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isReqStr(data.studentId, 128) &&
+             isValidBoundedStr(data.studentName, 1, 120) &&
+             isValidBoundedStr(data.admissionNumber, 1, 40) &&
+             isReqStr(data.classId, 128) &&
+             isValidBoundedStr(data.className, 1, 120) &&
+             isValidBoundedStr(data.topic, 2, 80) &&
+             data.difficulty in ['EASY', 'MEDIUM', 'HARD'] &&
+             data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 20 &&
+             data.correctAnswers is int && data.correctAnswers >= 0 && data.correctAnswers <= data.totalQuestions &&
+             data.obtainedMarks is number && data.obtainedMarks >= 0 && data.obtainedMarks <= data.totalMarks &&
+             data.totalMarks is number && data.totalMarks >= 1 && data.totalMarks <= 1000 &&
+             isValidBoundedStr(data.grade, 1, 40) &&
+             isValidBoundedStr(data.quizTitle, 2, 160) &&
+             isValidId(data.examId) &&
+             isValidId(data.markId) &&
+             data.submittedByRole in ['ADMIN', 'TEACHER', 'PARENT'] &&
+             isValidBoundedStr(data.submittedByName, 1, 120) &&
+             isReqStr(data.submittedByUid, 128) &&
+             data.isGeneratedByAi is bool &&
+             isValidBoundedStr(data.attemptedDate, 8, 25) &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidBoardResult(data) {
+      return isValidId(data.resultId) &&
+             isValidId(data.academyId) &&
+             isValidId(data.adminUid) &&
+             isValidBoundedStr(data.academyName, 1, 120) &&
+             isValidBoundedStr(data.rollNumber, 1, 40) &&
+             isValidId(data.studentId) &&
+             isValidBoundedStr(data.studentName, 1, 120) &&
+             isValidBoundedStr(data.guardianName, 1, 120) &&
+             isValidId(data.classId) &&
+             isValidBoundedStr(data.className, 1, 120) &&
+             isValidBoundedStr(data.quranLevel, 1, 120) &&
+             isValidBoundedStr(data.academicTerm, 1, 40) &&
+             data.totalObtained is number && data.totalObtained >= 0 && data.totalObtained <= 50000 &&
+             data.totalMax is number && data.totalMax >= 0 && data.totalMax <= 50000 &&
+             data.percentage is number && data.percentage >= 0 && data.percentage <= 100 &&
+             isValidBoundedStr(data.overallGrade, 1, 40) &&
+             isValidBoundedStr(data.resultStatus, 1, 30) &&
+             isOptStr(data.subjectEntriesJson, 12000) &&
+             isValidTimestampPair(data);
+    }
+
     // --- Collection Rules ---
 
     // 1. User Sessions
@@ -762,24 +869,41 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(academyId) &&
                        incoming().keys().hasAll(['academyId', 'adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['academyId', 'adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'examIds', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['academyId', 'adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'tagline', 'phone', 'email', 'address', 'bankAccountTitle', 'bankName', 'bankAccountNumber', 'paymentInstructions', 'authorizedSignatory', 'easyPaisaRaastQrPayload', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'examIds', 'createdAt', 'updatedAt']) &&
                        isValidAcademyDirectory(incoming()) &&
                        incoming().academyId == academyId &&
-                       incoming().adminUid == request.auth.uid &&
-                       isAdminInAcademy(academyId);
+                       incoming().adminUid == request.auth.uid && (
+                         isAdminInAcademy(academyId) ||
+                         (academyId == ('acad_' + request.auth.uid) && !exists(/databases/$(database)/documents/academies/$(academyId)))
+                       );
 
       allow update: if isSignedIn() &&
                        isValidId(academyId) &&
-                       isValidAcademyDirectory(incoming()) &&
                        incoming().academyId == existing().academyId &&
                        incoming().createdAt == existing().createdAt && (
-                         (isAdminInAcademy(academyId) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'examIds', 'updatedAt'])) ||
-                         (isTeacherInAcademy(academyId) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['examIds', 'updatedAt']) &&
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'tagline', 'phone', 'email', 'address', 'bankAccountTitle', 'bankName', 'bankAccountNumber', 'paymentInstructions', 'authorizedSignatory', 'easyPaisaRaastQrPayload', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'examIds', 'updatedAt']) &&
+                          (existing().adminUid == request.auth.uid || isAdminInAcademy(academyId))) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['examIds', 'updatedAt']) &&
                           'examIds' in incoming() &&
-                          (!('examIds' in existing()) || incoming().examIds.hasAll(existing().examIds)))
-                       );
+                          isIdList(incoming().examIds, 200) && (
+                            (isTeacherInAcademy(academyId) &&
+                             (!('examIds' in existing()) || incoming().examIds.hasAll(existing().examIds))) ||
+                            (isEnrolledInAcademy(academyId) &&
+                             (
+                               (!('examIds' in existing()) &&
+                                incoming().examIds.size() == 1 &&
+                                incoming().examIds[0].matches('^aiq_.*') &&
+                                exists(/databases/$(database)/documents/exams/$(incoming().examIds[0]))) ||
+                               ('examIds' in existing() &&
+                                incoming().examIds.hasAll(existing().examIds) &&
+                                (incoming().examIds.size() == existing().examIds.size() ||
+                                 (incoming().examIds.size() == existing().examIds.size() + 1 &&
+                                  incoming().examIds[existing().examIds.size()].matches('^aiq_.*') &&
+                                  exists(/databases/$(database)/documents/exams/$(incoming().examIds[existing().examIds.size()])))))
+                             ))
+                          ))
+                       ) &&
+                       isValidAcademyDirectory(incoming());
 
       allow delete: if false;
     }
@@ -806,12 +930,12 @@ service cloud.firestore {
                        isAdminInAcademy(existing().academyId) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'adminUid', 'displayName', 'role', 'teacherId', 'assignedClassIds', 'linkedStudentIds', 'isActive', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isValidTicketHash(ticketHash) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidTicketHash(ticketHash) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
     // 4. Confidential Admin-Only Credential & PII Vault
     match /admin_vault/{accountId} {
-      allow get: if isSignedIn() && isValidId(accountId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow get: if isSignedIn() && isValidId(accountId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
       allow list: if isSignedIn() && (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId));
 
       allow create: if isSignedIn() &&
@@ -831,12 +955,12 @@ service cloud.firestore {
                        isAdminInAcademy(existing().academyId) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'name', 'username', 'password', 'email', 'phone', 'role', 'teacherId', 'assignedClassIds', 'linkedStudentIds', 'ticketHash', 'isActive', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isValidId(accountId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidId(accountId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
     // 5. Academy Classes
     match /classes/{classId} {
-      allow get: if isSignedIn() && isValidId(classId) && (resource == null ? isEnrolledInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isEnrolledInAcademy(existing().academyId)));
+      allow get: if isSignedIn() && isValidId(classId) && (resource == null ? isCallerEnrolled() : (existing().adminUid == request.auth.uid || isEnrolledInAcademy(existing().academyId)));
       allow list: if isSignedIn() && (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId));
 
       allow create: if isSignedIn() &&
@@ -856,12 +980,12 @@ service cloud.firestore {
                        isAdminInAcademy(existing().academyId) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'name', 'section', 'roomNumber', 'capacity', 'assignedTeacherId', 'assignedTeacherName', 'scheduleInfo', 'isActive', 'studentIds', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isValidId(classId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidId(classId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
     // 6. Academy Teachers (PII isolated to Admin & own Teacher)
     match /teachers/{teacherId} {
-      allow get: if isSignedIn() && isValidId(teacherId) && (resource == null ? (isAdminInAcademy('hqa_main') || isTeacherWithId('hqa_main', teacherId)) : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId) || isTeacherWithId(existing().academyId, teacherId)));
+      allow get: if isSignedIn() && isValidId(teacherId) && (resource == null ? (isCallerAdmin() || isCallerTeacherWithId(teacherId)) : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId) || isTeacherWithId(existing().academyId, teacherId)));
       allow list: if isSignedIn() && (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId));
 
       allow create: if isSignedIn() &&
@@ -881,14 +1005,14 @@ service cloud.firestore {
                        isAdminInAcademy(existing().academyId) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'fullName', 'contactNumber', 'email', 'address', 'assignedClasses', 'assignedClassIds', 'joiningDate', 'isActive', 'notes', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isValidId(teacherId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidId(teacherId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
     // 7. Students (PII isolated to Admin, assigned Class Teacher, & linked Parent)
     match /students/{studentId} {
       allow get: if isSignedIn() && isValidId(studentId) && (
         resource == null
-          ? (isAdminInAcademy('hqa_main') || isParentOfStudent('hqa_main', studentId) || isTeacherInAcademy('hqa_main'))
+          ? (isCallerAdmin() || isCallerParentOfStudent(studentId) || isCallerTeacher())
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -909,7 +1033,7 @@ service cloud.firestore {
 
       allow update: if isSignedIn() && isValidId(studentId) && canUpdateStudent(studentId);
 
-      allow delete: if isSignedIn() && isValidId(studentId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidId(studentId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
     function canUpdateStudent(studentId) {
@@ -932,9 +1056,10 @@ service cloud.firestore {
                 (!('recentExamMarkIds' in inc) || isIdList(inc.recentExamMarkIds, 60))) ||
                (ext.status in ['ACTIVE', 'COMPLETED'] &&
                 isParentOfStudent(ext.academyId, studentId) &&
-                inc.diff(ext).affectedKeys().hasOnly(['recentPaymentIds', 'recentLeaveIds', 'updatedAt']) &&
+                inc.diff(ext).affectedKeys().hasOnly(['recentPaymentIds', 'recentLeaveIds', 'recentExamMarkIds', 'updatedAt']) &&
                 isIdList(inc.recentPaymentIds, 24) &&
-                (!('recentLeaveIds' in inc) || isIdList(inc.recentLeaveIds, 24)))
+                (!('recentLeaveIds' in inc) || isIdList(inc.recentLeaveIds, 24)) &&
+                (!('recentExamMarkIds' in inc) || isIdList(inc.recentExamMarkIds, 60)))
              );
     }
 
@@ -942,7 +1067,7 @@ service cloud.firestore {
     match /attendance/{attendanceId} {
       allow get: if isSignedIn() && isValidId(attendanceId) && (
         resource == null
-          ? (isAdminInAcademy('hqa_main') || isTeacherInAcademy('hqa_main'))
+          ? (isCallerAdmin() || isCallerTeacher())
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -974,7 +1099,7 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && isValidId(attendanceId) && (
         resource == null
-          ? (isAdminInAcademy('hqa_main') || isTeacherInAcademy('hqa_main'))
+          ? (isCallerAdmin() || isCallerTeacher())
           : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId) || isTeacherOfClass(existing().academyId, existing().classId))
       );
     }
@@ -983,7 +1108,7 @@ service cloud.firestore {
     match /quran_progress/{progressId} {
       allow get: if isSignedIn() && isValidId(progressId) && (
         resource == null
-          ? (isAdminInAcademy('hqa_main') || isTeacherInAcademy('hqa_main'))
+          ? (isCallerAdmin() || isCallerTeacher())
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -1014,7 +1139,7 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && isValidId(progressId) && (
         resource == null
-          ? (isAdminInAcademy('hqa_main') || isTeacherInAcademy('hqa_main'))
+          ? (isCallerAdmin() || isCallerTeacher())
           : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId) || isTeacherOfClass(existing().academyId, existing().classId))
       );
     }
@@ -1023,7 +1148,7 @@ service cloud.firestore {
     match /fee_challans/{challanId} {
       allow get: if isSignedIn() && isValidId(challanId) && (
         resource == null
-          ? isAdminInAcademy('hqa_main')
+          ? isCallerAdmin()
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -1042,7 +1167,7 @@ service cloud.firestore {
 
       allow update: if isSignedIn() && isValidId(challanId) && canUpdateChallan();
 
-      allow delete: if isSignedIn() && isValidId(challanId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidId(challanId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
     function canUpdateChallan() {
@@ -1075,7 +1200,7 @@ service cloud.firestore {
     match /fee_payments/{paymentId} {
       allow get: if isSignedIn() && isValidId(paymentId) && (
         resource == null
-          ? isAdminInAcademy('hqa_main')
+          ? isCallerAdmin()
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -1104,12 +1229,12 @@ service cloud.firestore {
                        (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'challanNumber', 'studentName', 'amount', 'paymentDate', 'paymentMethod', 'receiptNumber', 'receivedBy', 'remarks', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isValidId(paymentId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidId(paymentId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
     // 12. Fee Sabilillah Records (Confidential Admin-Only)
     match /fs_records/{fsId} {
-      allow get: if isSignedIn() && isValidId(fsId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow get: if isSignedIn() && isValidId(fsId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
       allow list: if isSignedIn() && (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId));
 
       allow create: if isSignedIn() &&
@@ -1130,12 +1255,12 @@ service cloud.firestore {
                        isAdminInAcademy(existing().academyId) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'studentName', 'admissionNumber', 'className', 'category', 'assistanceType', 'approvedAmount', 'effectiveStartDate', 'effectiveEndDate', 'approvalStatus', 'approverName', 'approvalDate', 'confidentialRemarks', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isValidId(fsId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidId(fsId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
     // 13. Academy Announcements
     match /announcements/{announcementId} {
-      allow get: if isSignedIn() && isValidId(announcementId) && (resource == null ? isEnrolledInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isEnrolledInAcademy(existing().academyId)));
+      allow get: if isSignedIn() && isValidId(announcementId) && (resource == null ? isCallerEnrolled() : (existing().adminUid == request.auth.uid || isEnrolledInAcademy(existing().academyId)));
       allow list: if isSignedIn() && (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId));
 
       allow create: if isSignedIn() &&
@@ -1155,14 +1280,14 @@ service cloud.firestore {
                        isAdminInAcademy(existing().academyId) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'title', 'content', 'targetRole', 'date', 'priority', 'authorName', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isValidId(announcementId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidId(announcementId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
     // 14. Daily Namaz & Masnoon Dua Logs
     match /namaz_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && (
         resource == null
-          ? (isAdminInAcademy('hqa_main') || isTeacherInAcademy('hqa_main'))
+          ? (isCallerAdmin() || isCallerTeacher())
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -1193,7 +1318,7 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && isValidId(logId) && (
         resource == null
-          ? (isAdminInAcademy('hqa_main') || isTeacherInAcademy('hqa_main'))
+          ? (isCallerAdmin() || isCallerTeacher())
           : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId) || isTeacherOfClass(existing().academyId, existing().classId))
       );
     }
@@ -1202,7 +1327,7 @@ service cloud.firestore {
     match /madni_qaida_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && (
         resource == null
-          ? (isAdminInAcademy('hqa_main') || isTeacherInAcademy('hqa_main'))
+          ? (isCallerAdmin() || isCallerTeacher())
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -1233,7 +1358,7 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && isValidId(logId) && (
         resource == null
-          ? (isAdminInAcademy('hqa_main') || isTeacherInAcademy('hqa_main'))
+          ? (isCallerAdmin() || isCallerTeacher())
           : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId) || isTeacherOfClass(existing().academyId, existing().classId))
       );
     }
@@ -1242,7 +1367,7 @@ service cloud.firestore {
     match /leave_requests/{leaveId} {
       allow get: if isSignedIn() && isValidId(leaveId) && (
         resource == null
-          ? isEnrolledInAcademy('hqa_main')
+          ? isCallerEnrolled()
           : (
               existing().adminUid == request.auth.uid ||
               existing().parentUid == request.auth.uid ||
@@ -1278,7 +1403,7 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && isValidId(leaveId) && (
         resource == null
-          ? isAdminInAcademy('hqa_main')
+          ? isCallerAdmin()
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -1310,7 +1435,7 @@ service cloud.firestore {
     match /exams/{examId} {
       allow get: if isSignedIn() && isValidId(examId) && (
         resource == null
-          ? isEnrolledInAcademy('hqa_main')
+          ? isCallerEnrolled()
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -1333,6 +1458,10 @@ service cloud.firestore {
                            isTeacherOfClass(incoming().academyId, incoming().classId) &&
                            exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
                            incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid
+                         ) ||
+                         (
+                           isParentOfClass(incoming().academyId, incoming().classId) &&
+                           isAiQuizExamPayload(examId, incoming())
                          )
                        );
 
@@ -1347,17 +1476,26 @@ service cloud.firestore {
                          (isTeacherOfClass(existing().academyId, existing().classId) &&
                           incoming().adminUid == existing().adminUid &&
                           incoming().classId == existing().classId &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'examType', 'subjectName', 'className', 'academicTerm', 'examDate', 'totalMarks', 'passingMarks', 'instructions', 'createdByAdminName', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'examType', 'subjectName', 'className', 'academicTerm', 'examDate', 'totalMarks', 'passingMarks', 'instructions', 'createdByAdminName', 'updatedAt'])) ||
+                         (isParentOfClass(existing().academyId, existing().classId) &&
+                          examId.matches('^aiq_.*') &&
+                          existing().examType == 'TEST' &&
+                          existing().createdByAdminName == 'AI Islamic Quiz' &&
+                          incoming().adminUid == existing().adminUid &&
+                          incoming().classId == existing().classId &&
+                          incoming().examType == 'TEST' &&
+                          incoming().createdByAdminName == 'AI Islamic Quiz' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subjectName', 'className', 'academicTerm', 'examDate', 'totalMarks', 'passingMarks', 'instructions', 'updatedAt']))
                        );
 
-      allow delete: if isSignedIn() && isValidId(examId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidId(examId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
-    // 18. Student Exam Marks (Admin full CRUD; Assigned Class Teacher Upload/Update ONLY — NO Exam CRUD & NO Delete)
+    // 18. Student Exam Marks (Admin full CRUD; Assigned Class Teacher Upload/Update ONLY; Parent auto-upload ONLY for mark_aiq_* AI Quizzes)
     match /exam_marks/{markId} {
       allow get: if isSignedIn() && isValidId(markId) && (
         resource == null
-          ? (isAdminInAcademy('hqa_main') || isTeacherInAcademy('hqa_main'))
+          ? (isCallerAdmin() || isCallerTeacher())
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -1375,11 +1513,16 @@ service cloud.firestore {
                        incoming().markId == markId &&
                        exists(/databases/$(database)/documents/exams/$(incoming().examId)) &&
                        exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
-                       (isAdminInAcademy(incoming().academyId) || isTeacherOfClass(incoming().academyId, incoming().classId));
+                       (
+                         isAdminInAcademy(incoming().academyId) ||
+                         isTeacherOfClass(incoming().academyId, incoming().classId) ||
+                         (isParentOfStudent(incoming().academyId, incoming().studentId) &&
+                          isAiQuizMarkPayload(markId, incoming()))
+                       );
 
       allow update: if isSignedIn() && isValidId(markId) && canUpdateExamMark();
 
-      allow delete: if isSignedIn() && isValidId(markId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidId(markId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
     function canUpdateExamMark() {
@@ -1396,7 +1539,14 @@ service cloud.firestore {
                (isAdminInAcademy(ext.academyId) &&
                 inc.diff(ext).affectedKeys().hasOnly(['adminUid', 'examTitle', 'examType', 'subjectName', 'examDate', 'academicTerm', 'className', 'studentName', 'admissionNumber', 'obtainedMarks', 'totalMarks', 'passingMarks', 'grade', 'isAbsent', 'remarks', 'gradedByTeacherId', 'gradedByTeacherName', 'updatedAt'])) ||
                (isTeacherOfClass(ext.academyId, ext.classId) &&
-                inc.diff(ext).affectedKeys().hasOnly(['obtainedMarks', 'grade', 'isAbsent', 'remarks', 'gradedByTeacherId', 'gradedByTeacherName', 'updatedAt']))
+                inc.diff(ext).affectedKeys().hasOnly(['obtainedMarks', 'grade', 'isAbsent', 'remarks', 'gradedByTeacherId', 'gradedByTeacherName', 'updatedAt'])) ||
+               (isParentOfStudent(ext.academyId, ext.studentId) &&
+                ext.markId.matches('^mark_aiq_.*') &&
+                inc.examId.matches('^aiq_.*') &&
+                inc.examType == 'TEST' &&
+                inc.gradedByTeacherId == 'ai_quiz_bot' &&
+                inc.adminUid == ext.adminUid &&
+                inc.diff(ext).affectedKeys().hasOnly(['obtainedMarks', 'totalMarks', 'passingMarks', 'grade', 'isAbsent', 'remarks', 'gradedByTeacherName', 'updatedAt']))
              );
     }
 
@@ -1404,7 +1554,7 @@ service cloud.firestore {
     match /notifications/{notificationId} {
       allow get: if isSignedIn() && isValidId(notificationId) && (
         resource == null
-          ? isEnrolledInAcademy('hqa_main')
+          ? isCallerEnrolled()
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -1452,14 +1602,14 @@ service cloud.firestore {
 
       allow update: if false;
 
-      allow delete: if isSignedIn() && isValidId(notificationId) && (resource == null ? isAdminInAcademy('hqa_main') : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidId(notificationId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
 
     // 20. Online Classes / Live Halaqah Sessions (Admin + Assigned Teacher manage; Enrolled Parents read-only)
     match /online_classes/{sessionId} {
       allow get: if isSignedIn() && isValidId(sessionId) && (
         resource == null
-          ? isEnrolledInAcademy('hqa_main')
+          ? isCallerEnrolled()
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -1506,7 +1656,7 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && isValidId(sessionId) && (
         resource == null
-          ? isAdminInAcademy('hqa_main')
+          ? isCallerAdmin()
           : (
               existing().adminUid == request.auth.uid ||
               isAdminInAcademy(existing().academyId) ||
@@ -1584,7 +1734,7 @@ service cloud.firestore {
 
         allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(participantUid) && (
           resource == null
-            ? isEnrolledInAcademy('hqa_main')
+            ? isCallerEnrolled()
             : (request.auth.uid == participantUid || isSessionHost(sessionId))
         );
       }
@@ -1651,7 +1801,7 @@ service cloud.firestore {
       match /signals/{signalId} {
         allow get: if isSignedIn() && isValidId(sessionId) && isValidId(signalId) && (
           resource == null
-            ? isEnrolledInAcademy('hqa_main')
+            ? isCallerEnrolled()
             : (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isAdminInAcademy(existing().academyId))
         );
 
@@ -1678,7 +1828,7 @@ service cloud.firestore {
 
         allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(signalId) && (
           resource == null
-            ? isEnrolledInAcademy('hqa_main')
+            ? isCallerEnrolled()
             : (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isSessionHost(sessionId))
         );
       }
@@ -1688,7 +1838,7 @@ service cloud.firestore {
     match /holidays/{holidayId} {
       allow get: if isSignedIn() && isValidId(holidayId) && (
         resource == null
-          ? isEnrolledInAcademy('hqa_main')
+          ? isCallerEnrolled()
           : (existing().adminUid == request.auth.uid || isEnrolledInAcademy(existing().academyId))
       );
 
@@ -1716,7 +1866,102 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && isValidId(holidayId) && (
         resource == null
-          ? isAdminInAcademy('hqa_main')
+          ? isCallerAdmin()
+          : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId))
+      );
+    }
+
+    // 22. AI Islamic Quiz Attempts (Admin, Assigned Class Teacher, & Linked Parent scoped)
+    match /ai_quiz_attempts/{attemptId} {
+      allow get: if isSignedIn() && isValidId(attemptId) && (
+        resource == null
+          ? isCallerEnrolled()
+          : (
+              existing().adminUid == request.auth.uid ||
+              isAdminInAcademy(existing().academyId) ||
+              existing().submittedByUid == request.auth.uid ||
+              isTeacherOfClass(existing().academyId, existing().classId) ||
+              isParentOfStudent(existing().academyId, existing().studentId)
+            )
+      );
+
+      allow list: if isSignedIn() && (
+        (existing().academyId == 'hqa_main' && isBootstrappedAdminEmail()) ||
+        existing().adminUid == request.auth.uid ||
+        existing().submittedByUid == request.auth.uid ||
+        (hasUserSession() && isAdminInAcademy(existing().academyId)) ||
+        (hasUserSession() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'TEACHER' && existing().classId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.assignedClassIds) ||
+        (hasUserSession() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'PARENT' && existing().studentId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.linkedStudentIds)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(attemptId) &&
+                       incoming().keys().hasAll(['attemptId', 'academyId', 'adminUid', 'studentId', 'studentName', 'admissionNumber', 'classId', 'className', 'topic', 'difficulty', 'totalQuestions', 'correctAnswers', 'obtainedMarks', 'totalMarks', 'grade', 'quizTitle', 'examId', 'markId', 'submittedByRole', 'submittedByName', 'submittedByUid', 'isGeneratedByAi', 'attemptedDate', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['attemptId', 'academyId', 'adminUid', 'studentId', 'studentName', 'admissionNumber', 'classId', 'className', 'topic', 'difficulty', 'totalQuestions', 'correctAnswers', 'obtainedMarks', 'totalMarks', 'grade', 'quizTitle', 'examId', 'markId', 'submittedByRole', 'submittedByName', 'submittedByUid', 'isGeneratedByAi', 'attemptedDate', 'createdAt', 'updatedAt']) &&
+                       isValidAiQuizAttempt(incoming()) &&
+                       incoming().attemptId == attemptId &&
+                       incoming().submittedByUid == request.auth.uid && (
+                         (isAdminInAcademy(incoming().academyId) && incoming().submittedByRole == 'ADMIN') ||
+                         (
+                           incoming().submittedByRole == 'TEACHER' &&
+                           isTeacherInAcademy(incoming().academyId) &&
+                           (incoming().classId == 'unassigned_class' || isTeacherOfClass(incoming().academyId, incoming().classId)) &&
+                           exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                           incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid
+                         ) ||
+                         (
+                           incoming().submittedByRole == 'PARENT' &&
+                           isParentOfStudent(incoming().academyId, incoming().studentId) &&
+                           exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
+                           get(/databases/$(database)/documents/students/$(incoming().studentId)).data.classId == incoming().classId &&
+                           exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                           incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid
+                         )
+                       );
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(attemptId) && (
+        resource == null
+          ? isCallerAdmin()
+          : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId))
+      );
+    }
+
+    // 23. Online BISE-Style Roll No. Board Results (`get` lookup only; `list` disabled for zero-trust privacy)
+    match /board_results/{resultId} {
+      allow get: if isSignedIn() && isValidId(resultId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(resultId) &&
+                       incoming().keys().hasAll(['resultId', 'academyId', 'adminUid', 'academyName', 'rollNumber', 'studentId', 'studentName', 'guardianName', 'classId', 'className', 'quranLevel', 'academicTerm', 'totalObtained', 'totalMax', 'percentage', 'overallGrade', 'resultStatus', 'subjectEntriesJson', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['resultId', 'academyId', 'adminUid', 'academyName', 'rollNumber', 'studentId', 'studentName', 'guardianName', 'classId', 'className', 'quranLevel', 'academicTerm', 'totalObtained', 'totalMax', 'percentage', 'overallGrade', 'resultStatus', 'subjectEntriesJson', 'createdAt', 'updatedAt']) &&
+                       isValidBoardResult(incoming()) &&
+                       incoming().resultId == resultId &&
+                       exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
+                       get(/databases/$(database)/documents/students/$(incoming().studentId)).data.academyId == incoming().academyId && (
+                         isAdminInAcademy(incoming().academyId) ||
+                         isTeacherOfClass(incoming().academyId, incoming().classId) ||
+                         isParentOfStudent(incoming().academyId, incoming().studentId)
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidId(resultId) &&
+                       isValidBoardResult(incoming()) &&
+                       incoming().resultId == existing().resultId &&
+                       incoming().academyId == existing().academyId &&
+                       incoming().studentId == existing().studentId &&
+                       incoming().createdAt == existing().createdAt && (
+                         isAdminInAcademy(existing().academyId) ||
+                         isTeacherOfClass(existing().academyId, existing().classId) ||
+                         isParentOfStudent(existing().academyId, existing().studentId)
+                       ) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'academyName', 'rollNumber', 'studentName', 'guardianName', 'classId', 'className', 'quranLevel', 'academicTerm', 'totalObtained', 'totalMax', 'percentage', 'overallGrade', 'resultStatus', 'subjectEntriesJson', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(resultId) && (
+        resource == null
+          ? isCallerAdmin()
           : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId))
       );
     }

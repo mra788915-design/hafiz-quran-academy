@@ -3,7 +3,13 @@ package com.example.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +43,7 @@ import com.example.R
 import com.example.data.models.AcademySettings
 import com.example.data.models.FeeChallan
 import com.example.util.ChallanPdfGenerator
+import com.example.util.ChallanQrScanInfo
 import com.example.util.QrCodeGenerator
 import java.text.NumberFormat
 import java.util.Locale
@@ -46,16 +53,19 @@ fun OnlinePaymentQrDialog(
     challan: FeeChallan,
     settings: AcademySettings = AcademySettings(),
     allowSubmitPayment: Boolean = true,
+    initialMode: Int = 0, // 0 = Student & Roll No. QR, 1 = Online Payment QR
     onDismiss: () -> Unit,
     onSubmitOnlinePayment: (amount: Double, method: String, transactionId: String, remarks: String) -> Unit
 ) {
     val context = LocalContext.current
     val formatter = remember { NumberFormat.getNumberInstance(Locale.US) }
 
-    // 0 = EasyPaisa / Raast Official QR (03493895409 - MUHAMMAD RIZWAN) [Default], 1 = JazzCash (03707304820)
+    // 0 = Student Name & Roll No. Verification QR, 1 = Online Payment QR (EasyPaisa / JazzCash / Bank)
+    var selectedQrMode by remember { mutableStateOf(initialMode) }
+    // Inside Payment mode: 0 = EasyPaisa / Raast, 1 = JazzCash / Bank
     var selectedWalletIndex by remember { mutableStateOf(0) }
-    // Option to view either the full official EasyPaisa card or crisp standalone QR
     var showFullEasyPaisaCard by remember { mutableStateOf(true) }
+
     var transactionId by remember { mutableStateOf("") }
     var amountStr by remember {
         mutableStateOf(
@@ -64,13 +74,53 @@ fun OnlinePaymentQrDialog(
     }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    var decodedScanResult by remember { mutableStateOf<ChallanQrScanInfo?>(null) }
+    var scanErrorMsg by remember { mutableStateOf<String?>(null) }
+
+    val qrPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val decodedText = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val bmp = BitmapFactory.decodeStream(stream)
+                    bmp?.let { QrCodeGenerator.decodeQrFromBitmap(it) }
+                }
+            }.getOrNull()
+            if (decodedText.isNullOrBlank()) {
+                decodedScanResult = null
+                scanErrorMsg = "Could not detect a clear QR code in the selected image. Please select a cropped or crisp challan QR image."
+            } else {
+                scanErrorMsg = null
+                decodedScanResult = QrCodeGenerator.parseChallanQrDetails(decodedText)
+            }
+        }
+    }
+
+    val isDefaultOfficialEasyPaisaCard = remember(settings) {
+        settings.easyPaisaNumber.trim() == "03493895409" &&
+            settings.easyPaisaIban.trim().equals(QrCodeGenerator.DEFAULT_EASYPAISA_IBAN, ignoreCase = true) &&
+            settings.onlineAccountTitle.trim().equals("MUHAMMAD RIZWAN", ignoreCase = true)
+    }
+
+    val hasValidIban = remember(settings) {
+        val clean = settings.easyPaisaIban.trim().uppercase(Locale.US)
+        clean.startsWith("PK") && clean.length >= 16 && clean != QrCodeGenerator.PLACEHOLDER_IBAN
+    }
+
     val isEasyPaisaSelected = selectedWalletIndex == 0
     val activeWalletName = if (isEasyPaisaSelected) "EasyPaisa" else "JazzCash"
     val activeAccountNumber = if (isEasyPaisaSelected) settings.easyPaisaNumber else settings.jazzCashNumber
     val activeAccentColor = if (isEasyPaisaSelected) Color(0xFF15803D) else Color(0xFFB91C1C)
 
-    val officialEasyPaisaQrBitmap = remember(settings) {
-        QrCodeGenerator.loadOfficialEasyPaisaQrBitmap(context, settings, sizePx = 380)
+    val studentInfoPayload = remember(challan, settings) {
+        QrCodeGenerator.buildChallanInfoQrPayload(challan, settings)
+    }
+    val studentInfoQrBitmap = remember(studentInfoPayload) {
+        QrCodeGenerator.generateQrBitmap(studentInfoPayload, sizePx = 400)
+    }
+    val paymentQrBitmap = remember(challan, settings) {
+        QrCodeGenerator.loadChallanQrBitmap(context, challan = challan, settings = settings, sizePx = 380)
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -95,11 +145,11 @@ fun OnlinePaymentQrDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Online Fee Payment (QR)",
+                            text = "Challan QR & Fee Payment",
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = "Official EasyPaisa QR • JazzCash • Raast",
+                            text = "${settings.academyName} • Challan #${challan.challanNumber}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -107,6 +157,33 @@ fun OnlinePaymentQrDialog(
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "Close")
                     }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Top Mode Switcher: Student Info QR vs Online Payment QR
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedQrMode == 0,
+                        onClick = { selectedQrMode = 0 },
+                        label = { Text("Student & Roll QR", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                        leadingIcon = { Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("challan_student_qr_mode_tab")
+                    )
+                    FilterChip(
+                        selected = selectedQrMode == 1,
+                        onClick = { selectedQrMode = 1 },
+                        label = { Text("Pay Online QR", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                        leadingIcon = { Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("challan_payment_qr_mode_tab")
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -127,12 +204,12 @@ fun OnlinePaymentQrDialog(
                         ) {
                             Column {
                                 Text(
-                                    text = "Amount to Pay (Challan #${challan.challanNumber})",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "${challan.studentName} (${challan.admissionNumber})",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = Color(0xFF1E3A2F)
                                 )
                                 Text(
-                                    text = "Rs. ${formatter.format(challan.remainingBalance)}",
+                                    text = "Due: Rs. ${formatter.format(challan.remainingBalance)}",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                                     color = Color(0xFF0F6841)
                                 )
@@ -153,110 +230,223 @@ fun OnlinePaymentQrDialog(
                     Spacer(modifier = Modifier.height(10.dp))
                 }
 
-                // Wallet Selector Tabs
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = isEasyPaisaSelected,
-                        onClick = { selectedWalletIndex = 0; errorMsg = null },
-                        label = {
-                            Text(
-                                "EasyPaisa QR (${settings.easyPaisaNumber})",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("select_easypaisa_tab")
-                    )
-                    FilterChip(
-                        selected = !isEasyPaisaSelected,
-                        onClick = { selectedWalletIndex = 1; errorMsg = null },
-                        label = {
-                            Text(
-                                "JazzCash (${settings.jazzCashNumber})",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("select_jazzcash_tab")
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                if (selectedQrMode == 0) {
+                    // MODE 0: Scannable Student Name & Roll No. Verification QR
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                     ) {
-                        Surface(
-                            color = activeAccentColor,
-                            shape = RoundedCornerShape(8.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(
-                                text = if (isEasyPaisaSelected) {
-                                    "EasyPaisa / Raast Official QR"
-                                } else {
-                                    "JazzCash Account & Raast QR"
-                                },
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = activeAccountNumber,
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            )
-                            IconButton(
-                                onClick = {
-                                    copyToClipboard(context, "$activeWalletName Account", activeAccountNumber)
-                                }
+                            Surface(
+                                color = Color(0xFF0F6841),
+                                shape = RoundedCornerShape(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.ContentCopy,
-                                    contentDescription = "Copy Account Number",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
+                                Text(
+                                    text = "STUDENT & ROLL NO. VERIFICATION QR",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                                 )
                             }
-                        }
 
-                        if (isEasyPaisaSelected) {
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .size(215.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White)
+                                    .border(2.dp, Color(0xFF0F6841), RoundedCornerShape(14.dp))
+                                    .padding(8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    bitmap = studentInfoQrBitmap.asImageBitmap(),
+                                    contentDescription = "Challan Verification QR for ${challan.studentName} (${challan.admissionNumber})",
+                                    filterQuality = FilterQuality.None,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("student_info_qr_image")
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Scan with any mobile camera to see:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Student Name: ${challan.studentName}",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = "Roll No / Adm #: ${challan.admissionNumber}",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Class: ${challan.className} • ${challan.billingMonth} ${challan.billingYear}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Text(
+                                        text = "Challan #${challan.challanNumber} • Status: ${challan.status.name} • Due: Rs. ${formatter.format(challan.remainingBalance)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { copyToClipboard(context, "Challan Info", studentInfoPayload) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Copy Info", fontSize = 12.sp)
+                                }
+                                Button(
+                                    onClick = { selectedQrMode = 1 },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Payment QR", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // MODE 1: Online Payment QR & Custom Admin Account Details
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = isEasyPaisaSelected,
+                            onClick = { selectedWalletIndex = 0; errorMsg = null },
+                            label = {
+                                Text(
+                                    "EasyPaisa (${settings.easyPaisaNumber})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("select_easypaisa_tab")
+                        )
+                        FilterChip(
+                            selected = !isEasyPaisaSelected,
+                            onClick = { selectedWalletIndex = 1; errorMsg = null },
+                            label = {
+                                Text(
+                                    "JazzCash (${settings.jazzCashNumber})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("select_jazzcash_tab")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Surface(
+                                color = activeAccentColor,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = if (isEasyPaisaSelected) {
+                                        if (hasValidIban) "EasyPaisa / Raast Official QR" else "EasyPaisa Payment Account"
+                                    } else {
+                                        "JazzCash & Bank Account"
+                                    },
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = activeAccountNumber,
+                                    style = MaterialTheme.typography.headlineSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                )
+                                IconButton(
+                                    onClick = {
+                                        copyToClipboard(context, "$activeWalletName Account", activeAccountNumber)
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ContentCopy,
+                                        contentDescription = "Copy Account Number",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+
                             Text(
                                 text = "Account Title: ${settings.onlineAccountTitle}",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            if (settings.easyPaisaIban.isNotBlank()) {
+
+                            if (hasValidIban) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center
@@ -282,139 +472,227 @@ fun OnlinePaymentQrDialog(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                FilterChip(
-                                    selected = showFullEasyPaisaCard,
-                                    onClick = { showFullEasyPaisaCard = true },
-                                    label = { Text("Official EasyPaisa Card", fontSize = 11.sp) }
-                                )
-                                FilterChip(
-                                    selected = !showFullEasyPaisaCard,
-                                    onClick = { showFullEasyPaisaCard = false },
-                                    label = { Text("Zoom QR Only", fontSize = 11.sp) }
-                                )
+                            if (settings.bankName.isNotBlank() && settings.bankAccountNumber.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Bank: ${settings.bankName}",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            if (settings.bankAccountTitle.isNotBlank()) {
+                                                Text(
+                                                    text = "Title: ${settings.bankAccountTitle}",
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                            Text(
+                                                text = settings.bankAccountNumber,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                copyToClipboard(context, "${settings.bankName} A/C", settings.bankAccountNumber)
+                                            }
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy Bank Account", modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
                             }
 
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            if (showFullEasyPaisaCard) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color.White)
-                                        .border(2.dp, activeAccentColor, RoundedCornerShape(14.dp))
-                                        .padding(8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.easypaisa_card_03493895409),
-                                        contentDescription = "Official EasyPaisa QR Card - MUHAMMAD RIZWAN (03493895409)",
-                                        contentScale = ContentScale.FillWidth,
-                                        modifier = Modifier
-                                            .widthIn(max = 260.dp)
-                                            .fillMaxWidth()
-                                            .testTag("payment_qr_image")
-                                    )
+                            if (isEasyPaisaSelected) {
+                                if (isDefaultOfficialEasyPaisaCard) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        FilterChip(
+                                            selected = showFullEasyPaisaCard,
+                                            onClick = { showFullEasyPaisaCard = true },
+                                            label = { Text("Official EasyPaisa Card", fontSize = 11.sp) }
+                                        )
+                                        FilterChip(
+                                            selected = !showFullEasyPaisaCard,
+                                            onClick = { showFullEasyPaisaCard = false },
+                                            label = { Text("Zoom QR Only", fontSize = 11.sp) }
+                                        )
+                                    }
                                 }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                if (isDefaultOfficialEasyPaisaCard && showFullEasyPaisaCard) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(Color.White)
+                                            .border(2.dp, activeAccentColor, RoundedCornerShape(14.dp))
+                                            .padding(8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.easypaisa_card_03493895409),
+                                            contentDescription = "Official EasyPaisa QR Card - ${settings.onlineAccountTitle} (${settings.easyPaisaNumber})",
+                                            contentScale = ContentScale.FillWidth,
+                                            modifier = Modifier
+                                                .widthIn(max = 260.dp)
+                                                .fillMaxWidth()
+                                                .testTag("payment_qr_image")
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(215.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(Color.White)
+                                            .border(2.dp, activeAccentColor, RoundedCornerShape(14.dp))
+                                            .padding(8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Image(
+                                            bitmap = paymentQrBitmap.asImageBitmap(),
+                                            contentDescription = "Academy Payment QR Code - ${settings.onlineAccountTitle}",
+                                            filterQuality = FilterQuality.None,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .testTag("payment_qr_image")
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = if (hasValidIban) {
+                                        "Scan via EasyPaisa, JazzCash (Raast), or any Bank App — ${settings.onlineAccountTitle} (${settings.easyPaisaNumber}), then enter Rs. ${formatter.format(challan.remainingBalance)}."
+                                    } else {
+                                        "Send Rs. ${formatter.format(challan.remainingBalance)} to ${settings.onlineAccountTitle} (${settings.easyPaisaNumber}) and enter your TID below."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
                             } else {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        copyToClipboard(context, "JazzCash Account", settings.jazzCashNumber)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Copy JazzCash Number (${settings.jazzCashNumber})")
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
                                 Box(
                                     modifier = Modifier
-                                        .size(215.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .size(190.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(Color.White)
-                                        .border(2.dp, activeAccentColor, RoundedCornerShape(14.dp))
-                                        .padding(8.dp),
+                                        .border(2.dp, Color(0xFF15803D), RoundedCornerShape(12.dp))
+                                        .padding(6.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Image(
-                                        bitmap = officialEasyPaisaQrBitmap.asImageBitmap(),
-                                        contentDescription = "Official EasyPaisa QR Code - MUHAMMAD RIZWAN (03493895409)",
+                                        bitmap = paymentQrBitmap.asImageBitmap(),
+                                        contentDescription = "Academy Raast / Challan QR Code",
                                         filterQuality = FilterQuality.None,
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .testTag("payment_qr_image")
                                     )
                                 }
-                            }
 
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "Scan via EasyPaisa, JazzCash (Raast), or any Bank App — ${settings.onlineAccountTitle} (${settings.easyPaisaNumber}) will appear directly, then enter Rs. ${formatter.format(challan.remainingBalance)}.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                        } else {
-                            // JazzCash Tab: Direct copyable number + Official Raast QR
-                            OutlinedButton(
-                                onClick = {
-                                    copyToClipboard(context, "JazzCash Account", settings.jazzCashNumber)
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Copy JazzCash Number (${settings.jazzCashNumber})")
-                            }
-
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            Text(
-                                text = "Or scan this Official Raast QR from inside JazzCash (Scan QR) and enter Rs. ${formatter.format(challan.remainingBalance)}:",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Box(
-                                modifier = Modifier
-                                    .size(190.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White)
-                                    .border(2.dp, Color(0xFF15803D), RoundedCornerShape(12.dp))
-                                    .padding(6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Image(
-                                    bitmap = officialEasyPaisaQrBitmap.asImageBitmap(),
-                                    contentDescription = "Official Raast QR Code",
-                                    filterQuality = FilterQuality.None,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .testTag("payment_qr_image")
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Account Title: ${settings.onlineAccountTitle} • Enter Rs. ${formatter.format(challan.remainingBalance)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Raast Recipient: ${settings.onlineAccountTitle} (${settings.easyPaisaNumber}) • Enter Rs. ${formatter.format(challan.remainingBalance)}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
+                            if (settings.paymentInstructions.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = settings.paymentInstructions,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                OutlinedButton(
-                    onClick = {
-                        val pdfFile = ChallanPdfGenerator.generateThreeCopyChallanPdf(context, challan, settings)
-                        ChallanPdfGenerator.printOrOpenPdf(context, pdfFile)
-                    },
-                    modifier = Modifier.fillMaxWidth()
+                // Quick Actions: Print 3-Copy Challan & Verify/Scan QR Photo
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Print 3-Copy Challan with Official QR")
+                    OutlinedButton(
+                        onClick = {
+                            val pdfFile = ChallanPdfGenerator.generateThreeCopyChallanPdf(context, challan, settings)
+                            ChallanPdfGenerator.printOrOpenPdf(context, pdfFile)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Print 3-Copy", fontSize = 12.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            qrPhotoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("verify_qr_photo_btn")
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Verify QR Image", fontSize = 12.sp)
+                    }
+                }
+
+                if (scanErrorMsg != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = scanErrorMsg!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                decodedScanResult?.let { info ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ChallanQrScanResultCard(
+                        info = info,
+                        onClear = { decodedScanResult = null }
+                    )
                 }
 
                 if (allowSubmitPayment && challan.remainingBalance > 0) {
@@ -490,6 +768,90 @@ fun OnlinePaymentQrDialog(
                         Text("Submit $activeWalletName Payment", fontWeight = FontWeight.Bold)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun ChallanQrScanResultCard(
+    info: ChallanQrScanInfo,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFFDFF3E8),
+        border = BorderStroke(1.dp, Color(0xFF0F6841)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("challan_qr_scan_result_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.Verified, contentDescription = null, tint = Color(0xFF0F6841), modifier = Modifier.size(18.dp))
+                    Text(
+                        text = if (info.isStudentChallanQr) "Scanned Challan Student Details" else if (info.isRaastPaymentQr) "Scanned SBP Raast Payment QR" else "Scanned QR Content",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Color(0xFF0F6841)
+                    )
+                }
+                IconButton(onClick = onClear, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Dismiss scan result", tint = Color(0xFF0F6841), modifier = Modifier.size(16.dp))
+                }
+            }
+            if (info.isStudentChallanQr) {
+                if (info.studentName.isNotBlank()) {
+                    Text(
+                        text = "Student Name: ${info.studentName}",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color(0xFF102A20)
+                    )
+                }
+                if (info.rollNumber.isNotBlank()) {
+                    Text(
+                        text = "Roll No / Adm #: ${info.rollNumber}",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        ),
+                        color = Color(0xFF0F6841)
+                    )
+                }
+                if (info.challanNumber.isNotBlank() || info.className.isNotBlank()) {
+                    Text(
+                        text = "Challan #${info.challanNumber} • ${info.className} • ${info.billingPeriod}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF1E3A2F)
+                    )
+                }
+                if (info.remainingDue.isNotBlank() || info.status.isNotBlank()) {
+                    Text(
+                        text = "Due: ${info.remainingDue} • Status: ${info.status}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color(0xFF1E3A2F)
+                    )
+                }
+            } else if (info.isRaastPaymentQr) {
+                Text(
+                    text = "Valid SBP Raast IBAN: ${info.raastIban}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace),
+                    color = Color(0xFF102A20)
+                )
+            } else {
+                Text(
+                    text = info.rawPayload,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF102A20)
+                )
             }
         }
     }

@@ -41,6 +41,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.models.*
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveErrorBg
+import com.example.ui.theme.adaptiveErrorFg
+import com.example.ui.theme.adaptiveInfoBg
+import com.example.ui.theme.adaptiveInfoFg
+import com.example.ui.theme.adaptiveNeutralChipBg
+import com.example.ui.theme.adaptiveNeutralChipFg
+import com.example.ui.theme.adaptiveOrangeBg
+import com.example.ui.theme.adaptiveOrangeFg
+import com.example.ui.theme.adaptivePurpleBg
+import com.example.ui.theme.adaptivePurpleFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
+import com.example.ui.theme.adaptiveWarningBg
+import com.example.ui.theme.adaptiveWarningFg
 import com.example.ui.theme.formatBilingualUrduText
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -53,8 +68,13 @@ fun AcademyTopAppBar(
     currentRole: UserRole,
     userName: String,
     isCloudSyncActive: Boolean = true,
+    isOnline: Boolean = true,
+    pendingSyncCount: Int = 0,
+    isSyncingQueue: Boolean = false,
     unreadNotificationsCount: Int = 0,
     onNotificationsClick: () -> Unit = {},
+    onSettingsClick: () -> Unit = {},
+    onSyncClick: () -> Unit = {},
     onLogoutClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -71,6 +91,20 @@ fun AcademyTopAppBar(
         )
     } else {
         remember { mutableFloatStateOf(1f) }
+    }
+
+    val statusDotColor = when {
+        isSyncingQueue -> Color(0xFF2563EB)
+        !isOnline || !isCloudSyncActive -> Color(0xFFD97706)
+        pendingSyncCount > 0 -> Color(0xFF2563EB)
+        else -> Color(0xFF10B981)
+    }
+    val statusSubtitle = when {
+        isSyncingQueue -> "Syncing $pendingSyncCount... • $userName"
+        !isOnline -> "Reconnecting Cloud... • $userName"
+        pendingSyncCount > 0 -> "Pending Sync ($pendingSyncCount) • $userName"
+        isCloudSyncActive -> "Live Sync • $userName"
+        else -> "Cloud Connecting • $userName"
     }
 
     Surface(
@@ -96,9 +130,9 @@ fun AcademyTopAppBar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            if (isCloudSyncActive) {
+                            if (isOnline && isCloudSyncActive) {
                                 LivePulsingDot(
-                                    color = Color(0xFF10B981),
+                                    color = statusDotColor,
                                     size = 6.dp
                                 )
                             } else {
@@ -106,11 +140,11 @@ fun AcademyTopAppBar(
                                     modifier = Modifier
                                         .size(7.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFFD97706))
+                                        .background(statusDotColor)
                                 )
                             }
                             Text(
-                                text = if (isCloudSyncActive) "Live Sync • $userName" else "Offline Cache • $userName",
+                                text = statusSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -120,32 +154,66 @@ fun AcademyTopAppBar(
                     }
                 },
                 actions = {
+                    val isDark = LocalIsDarkTheme.current
+                    val pillBg = when {
+                        isSyncingQueue || (isOnline && pendingSyncCount > 0) -> adaptiveInfoBg(isDark)
+                        !isOnline || !isCloudSyncActive -> adaptiveWarningBg(isDark)
+                        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                    }
+                    val pillFg = when {
+                        isSyncingQueue || (isOnline && pendingSyncCount > 0) -> adaptiveInfoFg(isDark)
+                        !isOnline || !isCloudSyncActive -> adaptiveWarningFg(isDark)
+                        else -> MaterialTheme.colorScheme.onPrimaryContainer
+                    }
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                        color = pillBg,
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                        ),
-                        modifier = Modifier.padding(end = 2.dp)
+                        border = BorderStroke(1.dp, pillFg.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .padding(end = 2.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onSyncClick)
+                            .testTag("top_bar_sync_status_pill")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.CloudDone,
-                                contentDescription = "Live Cloud Connected Dedicated App",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                imageVector = when {
+                                    isSyncingQueue -> Icons.Default.Sync
+                                    !isOnline -> Icons.Default.CloudOff
+                                    pendingSyncCount > 0 -> Icons.Default.CloudUpload
+                                    else -> Icons.Default.CloudDone
+                                },
+                                contentDescription = "Sync Status",
+                                tint = pillFg,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = currentRole.name,
+                                text = when {
+                                    isSyncingQueue -> "SYNC"
+                                    pendingSyncCount > 0 -> "${currentRole.name.take(3)} ($pendingSyncCount)"
+                                    !isOnline -> "OFFLINE"
+                                    else -> currentRole.name
+                                },
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = pillFg
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = onSettingsClick,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("top_bar_settings_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "App Settings & Theme",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                     IconButton(
                         onClick = onNotificationsClick,
@@ -348,38 +416,40 @@ fun StatusBadge(
 
 @Composable
 fun AttendanceStatusChip(status: AttendanceStatus) {
+    val isDark = LocalIsDarkTheme.current
     when (status) {
         AttendanceStatus.PRESENT -> StatusBadge(
             text = "PRESENT",
-            containerColor = Color(0xFFD1FAE5),
-            contentColor = Color(0xFF065F46)
+            containerColor = adaptiveSuccessBg(isDark),
+            contentColor = adaptiveSuccessFg(isDark)
         )
         AttendanceStatus.ABSENT -> StatusBadge(
             text = "ABSENT",
-            containerColor = Color(0xFFFEE2E2),
-            contentColor = Color(0xFF991B1B)
+            containerColor = adaptiveErrorBg(isDark),
+            contentColor = adaptiveErrorFg(isDark)
         )
         AttendanceStatus.LATE -> StatusBadge(
             text = "LATE",
-            containerColor = Color(0xFFFEF3C7),
-            contentColor = Color(0xFF92400E)
+            containerColor = adaptiveWarningBg(isDark),
+            contentColor = adaptiveWarningFg(isDark)
         )
         AttendanceStatus.LEAVE -> StatusBadge(
             text = "LEAVE",
-            containerColor = Color(0xFFE0F2FE),
-            contentColor = Color(0xFF075985)
+            containerColor = adaptiveInfoBg(isDark),
+            contentColor = adaptiveInfoFg(isDark)
         )
     }
 }
 
 @Composable
 fun ChallanStatusBadge(status: ChallanStatus) {
+    val isDark = LocalIsDarkTheme.current
     when (status) {
-        ChallanStatus.PAID -> StatusBadge("PAID", Color(0xFFD1FAE5), Color(0xFF065F46))
-        ChallanStatus.PARTIALLY_PAID -> StatusBadge("PARTIAL", Color(0xFFEDE9FE), Color(0xFF5B21B6))
-        ChallanStatus.UNPAID -> StatusBadge("UNPAID", Color(0xFFFEE2E2), Color(0xFF991B1B))
-        ChallanStatus.OVERDUE -> StatusBadge("OVERDUE", Color(0xFFFECACA), Color(0xFF7F1D1D))
-        ChallanStatus.CANCELLED -> StatusBadge("CANCELLED", Color(0xFFE5E7EB), Color(0xFF374151))
+        ChallanStatus.PAID -> StatusBadge("PAID", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+        ChallanStatus.PARTIALLY_PAID -> StatusBadge("PARTIAL", adaptivePurpleBg(isDark), adaptivePurpleFg(isDark))
+        ChallanStatus.UNPAID -> StatusBadge("UNPAID", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
+        ChallanStatus.OVERDUE -> StatusBadge("OVERDUE", adaptiveOrangeBg(isDark), adaptiveOrangeFg(isDark))
+        ChallanStatus.CANCELLED -> StatusBadge("CANCELLED", adaptiveNeutralChipBg(isDark), adaptiveNeutralChipFg(isDark))
     }
 }
 
@@ -569,11 +639,14 @@ fun NotificationsCenterSheet(
             }
 
             if (!hasSystemNotificationPermission) {
+                val isDark = LocalIsDarkTheme.current
+                val warnBg = adaptiveWarningBg(isDark)
+                val warnFg = adaptiveWarningFg(isDark)
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
-                    color = Color(0xFFFEF3C7),
+                    color = warnBg,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Color(0xFFFCD34D)),
+                    border = BorderStroke(1.dp, warnFg.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -584,18 +657,18 @@ fun NotificationsCenterSheet(
                         Icon(
                             imageVector = Icons.Default.NotificationsOff,
                             contentDescription = null,
-                            tint = Color(0xFF92400E)
+                            tint = warnFg
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Phone Alert Tray Disabled",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = Color(0xFF78350F)
+                                color = warnFg
                             )
                             Text(
                                 text = "Enable alerts so Online Classes, Notices, Attendance & Exam Marks pop up on your phone.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF92400E)
+                                color = warnFg
                             )
                         }
                         FilledTonalButton(
@@ -657,18 +730,19 @@ private fun NotificationItemCard(
     notification: AcademyNotification,
     onClick: () -> Unit
 ) {
+    val isDark = LocalIsDarkTheme.current
     val (catIcon, catBg, catFg) = when (notification.category) {
-        NotificationCategory.LEAVE_REQUEST -> Triple(Icons.Default.EventBusy, Color(0xFFFEE2E2), Color(0xFF991B1B))
-        NotificationCategory.ATTENDANCE -> Triple(Icons.Default.FactCheck, Color(0xFFD1FAE5), Color(0xFF065F46))
-        NotificationCategory.QURAN_LOG -> Triple(Icons.AutoMirrored.Filled.MenuBook, Color(0xFFE0F2FE), Color(0xFF075985))
-        NotificationCategory.NAMAZ_LOG -> Triple(Icons.Default.Mosque, Color(0xFFEDE9FE), Color(0xFF5B21B6))
-        NotificationCategory.QAIDA_LOG -> Triple(Icons.Default.AutoStories, Color(0xFFFEF3C7), Color(0xFF92400E))
-        NotificationCategory.EXAM, NotificationCategory.EXAM_MARKS -> Triple(Icons.Default.Quiz, Color(0xFFE0E7FF), Color(0xFF3730A3))
-        NotificationCategory.FEE_CHALLAN, NotificationCategory.FEE_PAYMENT -> Triple(Icons.Default.Payments, Color(0xFFDCFCE7), Color(0xFF166534))
-        NotificationCategory.CERTIFICATE -> Triple(Icons.Default.WorkspacePremium, Color(0xFFFEF9C3), Color(0xFF854D0E))
-        NotificationCategory.ONLINE_CLASS -> Triple(Icons.Default.VideoCall, Color(0xFFDBEAFE), Color(0xFF1E40AF))
-        NotificationCategory.ANNOUNCEMENT -> Triple(Icons.Default.Campaign, Color(0xFFFCE7F3), Color(0xFF9D174D))
-        NotificationCategory.GENERAL -> Triple(Icons.Default.Notifications, Color(0xFFF1F5F9), Color(0xFF334155))
+        NotificationCategory.LEAVE_REQUEST -> Triple(Icons.Default.EventBusy, adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
+        NotificationCategory.ATTENDANCE -> Triple(Icons.Default.FactCheck, adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+        NotificationCategory.QURAN_LOG -> Triple(Icons.AutoMirrored.Filled.MenuBook, adaptiveInfoBg(isDark), adaptiveInfoFg(isDark))
+        NotificationCategory.NAMAZ_LOG -> Triple(Icons.Default.Mosque, adaptivePurpleBg(isDark), adaptivePurpleFg(isDark))
+        NotificationCategory.QAIDA_LOG -> Triple(Icons.Default.AutoStories, adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+        NotificationCategory.EXAM, NotificationCategory.EXAM_MARKS -> Triple(Icons.Default.Quiz, adaptivePurpleBg(isDark), adaptivePurpleFg(isDark))
+        NotificationCategory.FEE_CHALLAN, NotificationCategory.FEE_PAYMENT -> Triple(Icons.Default.Payments, adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+        NotificationCategory.CERTIFICATE -> Triple(Icons.Default.WorkspacePremium, adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+        NotificationCategory.ONLINE_CLASS -> Triple(Icons.Default.VideoCall, adaptiveInfoBg(isDark), adaptiveInfoFg(isDark))
+        NotificationCategory.ANNOUNCEMENT -> Triple(Icons.Default.Campaign, adaptiveOrangeBg(isDark), adaptiveOrangeFg(isDark))
+        NotificationCategory.GENERAL -> Triple(Icons.Default.Notifications, adaptiveNeutralChipBg(isDark), adaptiveNeutralChipFg(isDark))
     }
 
     val containerColor = if (!notification.isRead) {

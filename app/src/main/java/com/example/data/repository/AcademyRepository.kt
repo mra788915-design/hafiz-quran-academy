@@ -1,18 +1,29 @@
 package com.example.data.repository
 
+import android.util.Log
 import com.example.data.local.AcademyDatabase
 import com.example.data.models.*
 import com.example.data.remote.FirestoreCloudMappers
 import com.example.data.remote.FirestoreCloudRepository
+import com.example.util.AcademyNetworkMonitor
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.*
 
 class AcademyRepository(
     private val database: AcademyDatabase,
-    private val cloudRepo: FirestoreCloudRepository? = null
+    private val cloudRepo: FirestoreCloudRepository? = null,
+    private val networkMonitor: AcademyNetworkMonitor? = null
 ) {
 
     var activeCloudUid: String? = null
@@ -38,12 +49,64 @@ class AcademyRepository(
     private val onlineClassDao = database.onlineClassDao()
     private val holidayDao = database.holidayDao()
     private val userDao = database.userDao()
+    private val aiQuizAttemptDao = database.aiQuizAttemptDao()
+    private val cachedAiQuizDao = database.cachedAiQuizDao()
+    private val pendingSyncDao = database.pendingSyncDao()
 
     var onLocalNotificationEmitted: ((AcademyNotification) -> Unit)? = null
     val locallyEmittedNotificationIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
-    var settings: AcademySettings = AcademySettings()
-        private set
+    private val _settingsFlow = MutableStateFlow(AcademySettings())
+    val settingsFlow: StateFlow<AcademySettings> = _settingsFlow.asStateFlow()
+
+    var settings: AcademySettings
+        get() = _settingsFlow.value
+        set(value) {
+            _settingsFlow.value = value
+        }
+
+    fun updateSettingsLocal(newSettings: AcademySettings) {
+        _settingsFlow.value = newSettings
+    }
+
+    suspend fun saveAcademySettings(newSettings: AcademySettings): Result<AcademySettings> = withContext(Dispatchers.IO) {
+        val cloud = cloudRepo
+        val cleanName = newSettings.academyName.trim()
+        if (cleanName.length < 2) {
+            return@withContext Result.failure(IllegalArgumentException("Please enter a valid Academy Name."))
+        }
+        val cleanIban = newSettings.easyPaisaIban.trim().uppercase(Locale.US)
+        if (cleanIban.isNotBlank() && cleanIban != com.example.util.QrCodeGenerator.PLACEHOLDER_IBAN &&
+            (!cleanIban.startsWith("PK") || cleanIban.length < 16)
+        ) {
+            return@withContext Result.failure(IllegalArgumentException("Raast IBAN must start with PK and be at least 16 characters (or leave blank)."))
+        }
+        val qrPayload = when {
+            cleanIban == com.example.util.QrCodeGenerator.DEFAULT_EASYPAISA_IBAN ->
+                com.example.util.QrCodeGenerator.OFFICIAL_EASYPAISA_RAAST_QR
+            cleanIban.startsWith("PK") && cleanIban.length >= 16 && cleanIban != com.example.util.QrCodeGenerator.PLACEHOLDER_IBAN ->
+                com.example.util.QrCodeGenerator.buildRaastStaticIbanQr(cleanIban)
+            else -> ""
+        }
+        val normalized = newSettings.copy(
+            academyName = cleanName,
+            easyPaisaNumber = newSettings.easyPaisaNumber.trim().ifBlank { "Not Set" },
+            jazzCashNumber = newSettings.jazzCashNumber.trim().ifBlank { "Not Set" },
+            onlineAccountTitle = newSettings.onlineAccountTitle.trim().ifBlank { cleanName },
+            easyPaisaIban = cleanIban.ifBlank { com.example.util.QrCodeGenerator.PLACEHOLDER_IBAN },
+            easyPaisaRaastQrPayload = qrPayload
+        )
+        if (cloud == null || !isCloudNetworkAvailable()) {
+            return@withContext Result.failure(
+                IllegalStateException("Internet connection is required to save Academy & Payment settings.")
+            )
+        }
+        val result = cloud.updateAcademySettingsCloud(currentAcademyId(), normalized)
+        result.onSuccess { saved ->
+            _settingsFlow.value = saved
+        }
+        result
+    }
 
     // --- Flows ---
     val allStudents: Flow<List<Student>> = studentDao.getAllStudentsFlow()
@@ -65,6 +128,8 @@ class AcademyRepository(
     val allAttendance: Flow<List<AttendanceRecord>> = attendanceDao.getAllAttendanceFlow()
     val allHolidays: Flow<List<AcademyHoliday>> = holidayDao.getAllHolidaysFlow()
     val allUsers: Flow<List<UserAccount>> = userDao.getAllUsersFlow()
+    val allAiQuizAttempts: Flow<List<AiQuizAttempt>> = aiQuizAttemptDao.getAllAttemptsFlow()
+    val pendingSyncCount: Flow<Int> = pendingSyncDao.getPendingCountFlow()
 
     fun getStudentsByClass(classId: String): Flow<List<Student>> = studentDao.getStudentsByClassFlow(classId)
     fun getStudentsByTeacher(teacherId: String): Flow<List<Student>> = studentDao.getStudentsByTeacherFlow(teacherId)
@@ -94,13 +159,139 @@ class AcademyRepository(
         scheduleDao.getScheduleByClassFlow(classId)
     fun getOnlineClassesByClass(classId: String): Flow<List<OnlineClassSession>> =
         onlineClassDao.getOnlineClassesByClassFlow(classId)
+    fun getAiQuizAttemptsByStudent(studentId: String): Flow<List<AiQuizAttempt>> =
+        aiQuizAttemptDao.getAttemptsByStudentFlow(studentId)
+
+    private fun currentAcademyId(): String =
+        cloudRepo?.currentAcademyId?.ifBlank { FirestoreCloudMappers.ACADEMY_ID } ?: FirestoreCloudMappers.ACADEMY_ID
+
+    private fun currentAdminVaultDocId(): String {
+        val acad = currentAcademyId()
+        return if (acad == FirestoreCloudMappers.ACADEMY_ID) "acc_admin_main"
+        else FirestoreCloudMappers.sanitizeId("acc_admin_${FirestoreCloudMappers.sanitizeId(acad)}")
+    }
+
+    suspend fun clearAllLocalDataForAcademySwitch() = withContext(Dispatchers.IO) {
+        val cleanup = database.syncCleanupDao()
+        cleanup.clearAllStudents()
+        cleanup.clearAllTeachers()
+        cleanup.clearAllClasses()
+        cleanup.clearAllAttendance()
+        cleanup.clearAllProgress()
+        cleanup.clearAllChallans()
+        cleanup.clearAllPayments()
+        cleanup.clearAllFsRecords()
+        cleanup.clearAllAnnouncements()
+        cleanup.clearAllNamazLogs()
+        cleanup.clearAllQaidaLogs()
+        cleanup.clearAllLeaveRequests()
+        cleanup.clearAllExams()
+        cleanup.clearAllExamMarks()
+        cleanup.clearAllNotifications()
+        cleanup.clearAllOnlineClasses()
+        cleanup.clearAllHolidays()
+        cleanup.clearAllSchedules()
+        cleanup.clearAllAiQuizAttempts()
+        userDao.clearAllUsers()
+        pendingSyncDao.clearAllPendingOps()
+        _settingsFlow.value = AcademySettings()
+    }
 
     private fun currentCloudUid(): String? =
-        activeCloudUid?.takeIf { it.isNotBlank() && cloudRepo != null }
+        activeCloudUid?.takeIf { it.isNotBlank() && it != "offline_local" && cloudRepo != null }
+
+    private fun isCloudNetworkAvailable(): Boolean = networkMonitor?.refreshNow() ?: true
 
     private suspend fun resolveAdminUidOrNull(): String? {
         val uid = currentCloudUid() ?: return null
-        return cloudRepo?.resolveAcademyAdminUid(uid)
+        if (!isCloudNetworkAvailable()) return uid
+        return runCatching { cloudRepo?.resolveAcademyAdminUid(uid) }.getOrNull() ?: uid
+    }
+
+    private fun isTransientCloudException(e: Exception): Boolean {
+        if (e is SecurityException || e is IllegalArgumentException || e is IllegalStateException) {
+            return false
+        }
+        var cause: Throwable? = e
+        while (cause != null) {
+            if (cause is IOException) return true
+            if (cause is FirebaseFirestoreException) {
+                return when (cause.code) {
+                    FirebaseFirestoreException.Code.PERMISSION_DENIED,
+                    FirebaseFirestoreException.Code.INVALID_ARGUMENT,
+                    FirebaseFirestoreException.Code.FAILED_PRECONDITION,
+                    FirebaseFirestoreException.Code.ALREADY_EXISTS,
+                    FirebaseFirestoreException.Code.UNAUTHENTICATED,
+                    FirebaseFirestoreException.Code.OUT_OF_RANGE,
+                    FirebaseFirestoreException.Code.UNIMPLEMENTED -> false
+                    else -> true
+                }
+            }
+            cause = cause.cause
+        }
+        return false
+    }
+
+    private suspend fun enqueuePendingOp(
+        entityType: String,
+        entityId: String,
+        operation: String,
+        payloadJson: String = "",
+        lastError: String = ""
+    ) {
+        val cleanId = FirestoreCloudMappers.sanitizeId(entityId)
+        val opKey = "$entityType:$cleanId"
+        val existing = pendingSyncDao.getAllPendingOps().firstOrNull { it.opKey == opKey }
+        pendingSyncDao.upsertPendingOp(
+            PendingSyncEntity(
+                opKey = opKey,
+                entityType = entityType,
+                entityId = cleanId,
+                operation = operation,
+                payloadJson = payloadJson,
+                retryCount = existing?.retryCount ?: 0,
+                lastError = lastError.take(250),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    private suspend fun clearPendingOpIfAny(entityType: String, entityId: String) {
+        val cleanId = FirestoreCloudMappers.sanitizeId(entityId)
+        pendingSyncDao.deletePendingOp("$entityType:$cleanId")
+    }
+
+    private suspend inline fun runCloudMutationOrQueue(
+        entityType: String,
+        entityId: String,
+        operation: String,
+        payloadJson: String = "",
+        crossinline cloudBlock: suspend (String) -> Unit
+    ) {
+        val uid = currentCloudUid()
+        if (uid == null) {
+            if (cloudRepo != null) {
+                enqueuePendingOp(entityType, entityId, operation, payloadJson, "Offline local session")
+            }
+            return
+        }
+        if (!isCloudNetworkAvailable()) {
+            enqueuePendingOp(entityType, entityId, operation, payloadJson, "Device offline")
+            return
+        }
+        try {
+            cloudBlock(uid)
+            clearPendingOpIfAny(entityType, entityId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isTransientCloudException(e)) {
+                Log.w("AcademyRepository", "Queued $entityType:$entityId offline: ${e.localizedMessage}")
+                enqueuePendingOp(entityType, entityId, operation, payloadJson, e.localizedMessage ?: "Network error")
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun markNotificationAsRead(notificationId: String) = withContext(Dispatchers.IO) {
@@ -134,27 +325,30 @@ class AcademyRepository(
             targetTeacherId = targetTeacherId.trim(),
             actorRole = actorRoleOverride.name,
             actorName = actorNameOverride.trim().ifBlank { actorRoleOverride.name },
-            actorUid = uid ?: "local",
+            actorUid = uid ?: "offline_local",
             isRead = false,
             createdAt = System.currentTimeMillis()
         )
         locallyEmittedNotificationIds.add(notification.id)
         onLocalNotificationEmitted?.invoke(notification)
         runCatching { notificationDao.insertNotification(notification) }
-        if (uid != null) {
-            runCatching { cloudRepo?.publishNotificationCloud(notification, uid) }
+        runCatching {
+            runCloudMutationOrQueue("NOTIFICATION", notification.id, "UPSERT") { callerUid ->
+                cloudRepo?.publishNotificationCloud(notification, callerUid)
+            }
         }
     }
 
-    // --- Strict Role-Isolated Portal Authentication (Local Fallback / Unit Tests) ---
+    // --- Strict Role-Isolated Portal Authentication (Local / Offline Fallback & Unit Tests) ---
     suspend fun authenticatePortalUser(
         loginInput: String,
         passwordInput: String,
-        requiredRole: UserRole
+        requiredRole: UserRole?
     ): Result<UserAccount> = withContext(Dispatchers.IO) {
         try {
             if (cloudRepo == null) {
                 seedInitialDataIfEmpty()
+                ensureOfflineFallbackAccounts()
             }
 
             val trimmedLogin = loginInput.trim()
@@ -163,10 +357,14 @@ class AcademyRepository(
             }
 
             val user = userDao.getUserByLoginId(trimmedLogin)
-                ?: return@withContext Result.failure(IllegalArgumentException("Invalid username or password."))
+                ?: return@withContext Result.failure(
+                    IllegalArgumentException(
+                        "Account '$trimmedLogin' not cached offline. Use default login (Admin: admin / Admin@123) or connect internet once to sync."
+                    )
+                )
 
-            // Enforce strict single-portal role boundary
-            if (user.role != requiredRole) {
+            // Enforce strict single-portal role boundary when required
+            if (requiredRole != null && user.role != requiredRole) {
                 return@withContext Result.failure(
                     SecurityException("Access Denied: This login belongs to ${user.role.name} and cannot sign into ${requiredRole.name} Portal.")
                 )
@@ -185,6 +383,124 @@ class AcademyRepository(
             Result.success(user)
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun cacheVerifiedOnlineAccount(
+        usernameInput: String,
+        passwordInput: String,
+        profile: com.example.data.remote.CloudUserProfile
+    ) = withContext(Dispatchers.IO) {
+        val cleanUser = usernameInput.trim()
+        val cleanPass = passwordInput.trim()
+        if (cleanUser.isBlank() || cleanPass.isBlank()) return@withContext
+
+        val adminDocId = currentAdminVaultDocId()
+        val existing = userDao.getUserByUsername(cleanUser)
+            ?: if (profile.role == UserRole.ADMIN) {
+                userDao.getUserById(adminDocId)
+                    ?: userDao.getAllUsers().firstOrNull { it.role == UserRole.ADMIN }
+            } else null
+
+        val cached = UserAccount(
+            id = existing?.id ?: if (profile.role == UserRole.ADMIN) adminDocId else "cached_${profile.role.name.lowercase(Locale.US)}_${FirestoreCloudMappers.sanitizeId(cleanUser)}",
+            name = profile.displayName.ifBlank { existing?.name ?: cleanUser },
+            username = cleanUser,
+            password = cleanPass,
+            email = existing?.email ?: "",
+            role = profile.role,
+            phone = existing?.phone ?: "",
+            teacherId = profile.teacherId.ifBlank { existing?.teacherId ?: "" },
+            assignedClassIds = profile.assignedClassIds.joinToString(",").ifBlank { existing?.assignedClassIds ?: "" },
+            linkedStudentIds = profile.linkedStudentIds.joinToString(",").ifBlank { existing?.linkedStudentIds ?: "" },
+            isActive = true,
+            createdAt = existing?.createdAt ?: System.currentTimeMillis()
+        )
+        userDao.insertUser(cached)
+    }
+
+    suspend fun ensureOfflineFallbackAccounts() = withContext(Dispatchers.IO) {
+        val existingUsers = userDao.getAllUsers()
+        val missingAccounts = mutableListOf<UserAccount>()
+
+        if (existingUsers.none { it.role == UserRole.ADMIN } ||
+            existingUsers.none { it.role == UserRole.TEACHER } ||
+            existingUsers.none { it.role == UserRole.PARENT }
+        ) {
+            val allClasses = classDao.getAllClasses()
+            val teachers = teacherDao.getAllTeachers()
+            val students = studentDao.getAllStudents()
+            val firstTeacher = teachers.firstOrNull()
+            val secondTeacher = teachers.getOrNull(1)
+            val allClassIds = allClasses.joinToString(",") { it.id }
+
+            if (existingUsers.none { it.role == UserRole.ADMIN }) {
+                missingAccounts.add(
+                    UserAccount(
+                        id = "acc_admin_main",
+                        name = "Nazim-e-Aala (Admin)",
+                        username = "admin",
+                        password = "Admin@123",
+                        email = "admin@hafizquranacademy.edu",
+                        role = UserRole.ADMIN,
+                        phone = "03707304820"
+                    )
+                )
+            }
+            if (existingUsers.none { it.role == UserRole.TEACHER }) {
+                missingAccounts.add(
+                    UserAccount(
+                        name = firstTeacher?.fullName ?: "Qari Muhammad Abdullah",
+                        username = "qari.abdullah",
+                        password = "Tchr@101",
+                        email = firstTeacher?.email ?: "abdullah@hafizquranacademy.edu",
+                        role = UserRole.TEACHER,
+                        phone = firstTeacher?.contactNumber ?: "+92 301 2345678",
+                        teacherId = firstTeacher?.id ?: "",
+                        assignedClassIds = firstTeacher?.assignedClassIds?.ifBlank { allClassIds } ?: allClassIds
+                    )
+                )
+                missingAccounts.add(
+                    UserAccount(
+                        name = secondTeacher?.fullName ?: "Hafiz Usman Tariq",
+                        username = "hafiz.usman",
+                        password = "Tchr@102",
+                        email = secondTeacher?.email ?: "usman@hafizquranacademy.edu",
+                        role = UserRole.TEACHER,
+                        phone = secondTeacher?.contactNumber ?: "+92 302 3456789",
+                        teacherId = secondTeacher?.id ?: "",
+                        assignedClassIds = secondTeacher?.assignedClassIds ?: ""
+                    )
+                )
+            }
+            if (existingUsers.none { it.role == UserRole.PARENT }) {
+                val firstStudent = students.firstOrNull()
+                val secondStudent = students.getOrNull(1)
+                missingAccounts.add(
+                    UserAccount(
+                        name = firstStudent?.guardianName?.let { "$it (Parent)" } ?: "Farooq Ahmed (Parent)",
+                        username = "p.farooq",
+                        password = "Prnt@101",
+                        role = UserRole.PARENT,
+                        phone = firstStudent?.contactNumber ?: "03004455667",
+                        linkedStudentIds = students.take(2).joinToString(",") { it.id }
+                    )
+                )
+                missingAccounts.add(
+                    UserAccount(
+                        name = secondStudent?.guardianName?.let { "$it (Parent)" } ?: "Asadullah Khan (Parent)",
+                        username = "p.asad",
+                        password = "Prnt@102",
+                        role = UserRole.PARENT,
+                        phone = secondStudent?.contactNumber ?: "03128899001",
+                        linkedStudentIds = secondStudent?.id ?: ""
+                    )
+                )
+            }
+        }
+
+        if (missingAccounts.isNotEmpty()) {
+            userDao.insertUsers(missingAccounts)
         }
     }
 
@@ -224,10 +540,12 @@ class AcademyRepository(
                 return@withContext Result.failure(IllegalArgumentException("Password must be at least 4 characters."))
             }
 
+            val adminDocId = currentAdminVaultDocId()
             val existing = existingId?.let { userDao.getUserById(it) }
                 ?: if (role == UserRole.ADMIN) {
-                    userDao.getAllUsers().firstOrNull { it.role == UserRole.ADMIN }
-                        ?: cloudRepo?.getAdminVaultAccount("acc_admin_main")?.getOrNull()
+                    userDao.getUserById(adminDocId)
+                        ?: userDao.getAllUsers().firstOrNull { it.role == UserRole.ADMIN }
+                        ?: cloudRepo?.getAdminVaultAccount(adminDocId)?.getOrNull()
                 } else null
 
             val conflict = userDao.getUserByUsername(cleanUsername)
@@ -247,7 +565,7 @@ class AcademyRepository(
                 ""
             }
 
-            val defaultId = if (role == UserRole.ADMIN) "acc_admin_main" else UUID.randomUUID().toString()
+            val defaultId = if (role == UserRole.ADMIN) adminDocId else UUID.randomUUID().toString()
             val accountId = FirestoreCloudMappers.sanitizeId(existing?.id ?: defaultId)
             val account = UserAccount(
                 id = accountId,
@@ -264,12 +582,12 @@ class AcademyRepository(
                 createdAt = existing?.createdAt ?: System.currentTimeMillis()
             )
 
-            val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.upsertVaultAndTicket(
+            runCloudMutationOrQueue("USER_ACCOUNT", account.id, "UPSERT") { uid ->
+                val resolvedAdmin = resolveAdminUidOrNull() ?: uid
+                cloudRepo?.upsertVaultAndTicket(
                     account = account,
-                    adminUid = adminUid,
-                    activeCallerUid = if (role == UserRole.ADMIN) currentCloudUid() else null
+                    adminUid = resolvedAdmin,
+                    activeCallerUid = if (role == UserRole.ADMIN) uid else null
                 )
             }
             userDao.insertUser(account)
@@ -279,7 +597,7 @@ class AcademyRepository(
                     teacher = linkedTeacher,
                     requestedClassIdsCsv = effectiveAssignedClassIds,
                     fallbackClassNames = linkedTeacher.assignedClasses,
-                    adminUid = adminUid,
+                    adminUid = resolveAdminUidOrNull(),
                     syncAccount = false
                 )
             }
@@ -305,8 +623,10 @@ class AcademyRepository(
                 return@withContext Result.failure(IllegalArgumentException("Admin password kam az kam 4 characters ka hona chahiye."))
             }
 
-            val existingAdmin = userDao.getAllUsers().firstOrNull { it.role == UserRole.ADMIN }
-                ?: cloudRepo?.getAdminVaultAccount("acc_admin_main")?.getOrNull()
+            val adminDocId = currentAdminVaultDocId()
+            val existingAdmin = userDao.getUserById(adminDocId)
+                ?: userDao.getAllUsers().firstOrNull { it.role == UserRole.ADMIN }
+                ?: cloudRepo?.getAdminVaultAccount(adminDocId)?.getOrNull()
 
             val conflict = userDao.getUserByUsername(cleanUser)
             if (conflict != null && conflict.role != UserRole.ADMIN && conflict.id != existingAdmin?.id) {
@@ -314,7 +634,7 @@ class AcademyRepository(
             }
 
             val updatedAdmin = UserAccount(
-                id = FirestoreCloudMappers.sanitizeId(existingAdmin?.id ?: "acc_admin_main"),
+                id = FirestoreCloudMappers.sanitizeId(existingAdmin?.id ?: adminDocId),
                 name = displayName.trim().ifBlank { existingAdmin?.name?.ifBlank { "Nazim-e-Aala (Admin)" } ?: "Nazim-e-Aala (Admin)" },
                 username = cleanUser,
                 password = cleanPass,
@@ -325,14 +645,15 @@ class AcademyRepository(
                 createdAt = existingAdmin?.createdAt ?: System.currentTimeMillis()
             )
 
-            val adminUid = resolveAdminUidOrNull()
-            val updatedCloudProfile = if (cloudRepo != null && adminUid != null) {
-                cloudRepo.upsertVaultAndTicket(
+            var updatedCloudProfile: com.example.data.remote.CloudUserProfile? = null
+            runCloudMutationOrQueue("USER_ACCOUNT", updatedAdmin.id, "UPSERT") { uid ->
+                val resolvedAdmin = resolveAdminUidOrNull() ?: uid
+                updatedCloudProfile = cloudRepo?.upsertVaultAndTicket(
                     account = updatedAdmin,
-                    adminUid = adminUid,
-                    activeCallerUid = currentCloudUid()
+                    adminUid = resolvedAdmin,
+                    activeCallerUid = uid
                 )
-            } else null
+            }
 
             userDao.insertUser(updatedAdmin)
             Result.success(updatedAdmin to updatedCloudProfile)
@@ -352,9 +673,9 @@ class AcademyRepository(
                 }
             }
             val updated = user.copy(isActive = isActive)
-            val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.upsertVaultAndTicket(updated, adminUid)
+            runCloudMutationOrQueue("USER_ACCOUNT", updated.id, "UPSERT") { uid ->
+                val resolvedAdmin = resolveAdminUidOrNull() ?: uid
+                cloudRepo?.upsertVaultAndTicket(updated, resolvedAdmin)
             }
             userDao.updateUser(updated)
             Result.success(Unit)
@@ -373,8 +694,8 @@ class AcademyRepository(
                     return@withContext Result.failure(IllegalStateException("Cannot delete the primary Admin account."))
                 }
             }
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteVaultAndTicket(user.id)
+            runCloudMutationOrQueue("USER_ACCOUNT", user.id, "DELETE") {
+                cloudRepo?.deleteVaultAndTicket(user.id)
             }
             userDao.deleteUser(user)
             Result.success(Unit)
@@ -415,8 +736,9 @@ class AcademyRepository(
             assignedClassIds = resolvedIdsCsv,
             assignedClasses = resolvedClassNames
         )
-        if (cloudRepo != null && adminUid != null) {
-            cloudRepo.createOrUpdateTeacherCloud(syncedTeacher, adminUid)
+        runCloudMutationOrQueue("TEACHER", syncedTeacher.id, "UPSERT") { uid ->
+            val resolvedAdmin = adminUid ?: resolveAdminUidOrNull() ?: uid
+            cloudRepo?.createOrUpdateTeacherCloud(syncedTeacher, resolvedAdmin)
         }
         teacherDao.insertTeacher(syncedTeacher)
 
@@ -435,8 +757,9 @@ class AcademyRepository(
                     val classStudentIds = allStudents
                         .filter { it.classId == cls.id && it.status != StudentStatus.WITHDRAWN }
                         .map { it.id }
-                    if (cloudRepo != null && adminUid != null) {
-                        cloudRepo.createOrUpdateClassCloud(updatedCls, adminUid, classStudentIds)
+                    runCloudMutationOrQueue("CLASS", updatedCls.id, "UPSERT") { uid ->
+                        val resolvedAdmin = adminUid ?: resolveAdminUidOrNull() ?: uid
+                        cloudRepo?.createOrUpdateClassCloud(updatedCls, resolvedAdmin, classStudentIds)
                     }
                     classDao.updateClass(updatedCls)
                 }
@@ -447,8 +770,9 @@ class AcademyRepository(
                             teacherName = syncedTeacher.fullName,
                             updatedAt = System.currentTimeMillis()
                         )
-                        if (cloudRepo != null && adminUid != null) {
-                            cloudRepo.createOrUpdateStudentCloud(updatedStud, adminUid)
+                        runCloudMutationOrQueue("STUDENT", updatedStud.id, "UPSERT") { uid ->
+                            val resolvedAdmin = adminUid ?: resolveAdminUidOrNull() ?: uid
+                            cloudRepo?.createOrUpdateStudentCloud(updatedStud, resolvedAdmin)
                         }
                         studentDao.updateStudent(updatedStud)
                     }
@@ -458,8 +782,9 @@ class AcademyRepository(
                 val classStudentIds = allStudents
                     .filter { it.classId == cls.id && it.status != StudentStatus.WITHDRAWN }
                     .map { it.id }
-                if (cloudRepo != null && adminUid != null) {
-                    cloudRepo.createOrUpdateClassCloud(clearedCls, adminUid, classStudentIds)
+                runCloudMutationOrQueue("CLASS", clearedCls.id, "UPSERT") { uid ->
+                    val resolvedAdmin = adminUid ?: resolveAdminUidOrNull() ?: uid
+                    cloudRepo?.createOrUpdateClassCloud(clearedCls, resolvedAdmin, classStudentIds)
                 }
                 classDao.updateClass(clearedCls)
                 allStudents.filter { it.classId == cls.id && it.teacherId == syncedTeacher.id }.forEach { stud ->
@@ -468,8 +793,9 @@ class AcademyRepository(
                         teacherName = "",
                         updatedAt = System.currentTimeMillis()
                     )
-                    if (cloudRepo != null && adminUid != null) {
-                        cloudRepo.createOrUpdateStudentCloud(clearedStud, adminUid)
+                    runCloudMutationOrQueue("STUDENT", clearedStud.id, "UPSERT") { uid ->
+                        val resolvedAdmin = adminUid ?: resolveAdminUidOrNull() ?: uid
+                        cloudRepo?.createOrUpdateStudentCloud(clearedStud, resolvedAdmin)
                     }
                     studentDao.updateStudent(clearedStud)
                 }
@@ -486,8 +812,9 @@ class AcademyRepository(
                     assignedClassIds = resolvedIdsCsv,
                     isActive = syncedTeacher.isActive
                 )
-                if (cloudRepo != null && adminUid != null) {
-                    cloudRepo.upsertVaultAndTicket(updatedAcc, adminUid)
+                runCloudMutationOrQueue("USER_ACCOUNT", updatedAcc.id, "UPSERT") { uid ->
+                    val resolvedAdmin = adminUid ?: resolveAdminUidOrNull() ?: uid
+                    cloudRepo?.upsertVaultAndTicket(updatedAcc, resolvedAdmin)
                 }
                 userDao.updateUser(updatedAcc)
             }
@@ -505,16 +832,18 @@ class AcademyRepository(
             assignedClassIds = remainingIds.joinToString(","),
             assignedClasses = remainingNames
         )
-        if (cloudRepo != null && adminUid != null) {
-            cloudRepo.createOrUpdateTeacherCloud(updatedTeacher, adminUid)
+        runCloudMutationOrQueue("TEACHER", updatedTeacher.id, "UPSERT") { uid ->
+            val resolvedAdmin = adminUid ?: resolveAdminUidOrNull() ?: uid
+            cloudRepo?.createOrUpdateTeacherCloud(updatedTeacher, resolvedAdmin)
         }
         teacherDao.updateTeacher(updatedTeacher)
 
         val acc = userDao.getUserByTeacherId(teacher.id)
         if (acc != null) {
             val updatedAcc = acc.copy(assignedClassIds = updatedTeacher.assignedClassIds)
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.upsertVaultAndTicket(updatedAcc, adminUid)
+            runCloudMutationOrQueue("USER_ACCOUNT", updatedAcc.id, "UPSERT") { uid ->
+                val resolvedAdmin = adminUid ?: resolveAdminUidOrNull() ?: uid
+                cloudRepo?.upsertVaultAndTicket(updatedAcc, resolvedAdmin)
             }
             userDao.updateUser(updatedAcc)
         }
@@ -531,16 +860,18 @@ class AcademyRepository(
             assignedClassIds = updatedIds.joinToString(","),
             assignedClasses = updatedNames
         )
-        if (cloudRepo != null && adminUid != null) {
-            cloudRepo.createOrUpdateTeacherCloud(updatedTeacher, adminUid)
+        runCloudMutationOrQueue("TEACHER", updatedTeacher.id, "UPSERT") { uid ->
+            val resolvedAdmin = adminUid ?: resolveAdminUidOrNull() ?: uid
+            cloudRepo?.createOrUpdateTeacherCloud(updatedTeacher, resolvedAdmin)
         }
         teacherDao.updateTeacher(updatedTeacher)
 
         val acc = userDao.getUserByTeacherId(teacher.id)
         if (acc != null) {
             val updatedAcc = acc.copy(assignedClassIds = updatedTeacher.assignedClassIds)
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.upsertVaultAndTicket(updatedAcc, adminUid)
+            runCloudMutationOrQueue("USER_ACCOUNT", updatedAcc.id, "UPSERT") { uid ->
+                val resolvedAdmin = adminUid ?: resolveAdminUidOrNull() ?: uid
+                cloudRepo?.upsertVaultAndTicket(updatedAcc, resolvedAdmin)
             }
             userDao.updateUser(updatedAcc)
         }
@@ -614,8 +945,8 @@ class AcademyRepository(
             )
 
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.createOrUpdateStudentCloud(student, adminUid)
+            runCloudMutationOrQueue("STUDENT", student.id, "UPSERT") { uid ->
+                cloudRepo?.createOrUpdateStudentCloud(student, adminUid ?: uid)
             }
             studentDao.insertStudent(student)
 
@@ -632,8 +963,8 @@ class AcademyRepository(
                         linkedStudentIds = updatedIds,
                         password = cleanPPass
                     )
-                    if (cloudRepo != null && adminUid != null) {
-                        cloudRepo.upsertVaultAndTicket(updatedParent, adminUid)
+                    runCloudMutationOrQueue("USER_ACCOUNT", updatedParent.id, "UPSERT") { uid ->
+                        cloudRepo?.upsertVaultAndTicket(updatedParent, adminUid ?: uid)
                     }
                     userDao.updateUser(updatedParent)
                 } else if (existingParent == null) {
@@ -646,8 +977,8 @@ class AcademyRepository(
                         phone = contactNumber.trim(),
                         linkedStudentIds = student.id
                     )
-                    if (cloudRepo != null && adminUid != null) {
-                        cloudRepo.upsertVaultAndTicket(newParent, adminUid)
+                    runCloudMutationOrQueue("USER_ACCOUNT", newParent.id, "UPSERT") { uid ->
+                        cloudRepo?.upsertVaultAndTicket(newParent, adminUid ?: uid)
                     }
                     userDao.insertUser(newParent)
                 }
@@ -702,10 +1033,11 @@ class AcademyRepository(
                 updatedAt = System.currentTimeMillis()
             )
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.createOrUpdateStudentCloud(updated, adminUid)
+            runCloudMutationOrQueue("STUDENT", updated.id, "UPSERT") { uid ->
+                cloudRepo?.createOrUpdateStudentCloud(updated, adminUid ?: uid)
             }
             studentDao.updateStudent(updated)
+            runCatching { syncStudentBoardResult(updated.id) }
             Result.success(updated)
         } catch (e: Exception) {
             Result.failure(e)
@@ -757,8 +1089,8 @@ class AcademyRepository(
             )
 
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.createOrUpdateStudentCloud(updated, adminUid)
+            runCloudMutationOrQueue("STUDENT", updated.id, "UPSERT") { uid ->
+                cloudRepo?.createOrUpdateStudentCloud(updated, adminUid ?: uid)
             }
             studentDao.insertStudent(updated)
             emitNotification(
@@ -784,8 +1116,8 @@ class AcademyRepository(
         val student = studentDao.getStudentById(studentId) ?: return@withContext
         val updated = student.copy(status = newStatus, updatedAt = System.currentTimeMillis())
         val adminUid = resolveAdminUidOrNull()
-        if (cloudRepo != null && adminUid != null) {
-            cloudRepo.createOrUpdateStudentCloud(updated, adminUid)
+        runCloudMutationOrQueue("STUDENT", updated.id, "UPSERT") { uid ->
+            cloudRepo?.createOrUpdateStudentCloud(updated, adminUid ?: uid)
         }
         studentDao.updateStudent(updated)
     }
@@ -803,8 +1135,9 @@ class AcademyRepository(
             val label = "${student.fullName} (${student.admissionNumber})"
 
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.withdrawStudentPermanentlyCloud(studentId)
+            runCloudMutationOrQueue("STUDENT", studentId, "DELETE") {
+                cloudRepo?.deleteBoardResultCloud(currentAcademyId(), student.admissionNumber)
+                cloudRepo?.withdrawStudentPermanentlyCloud(studentId)
             }
 
             attendanceDao.deleteAttendanceByStudentId(studentId)
@@ -813,6 +1146,9 @@ class AcademyRepository(
             madniQaidaLogDao.deleteQaidaLogsByStudentId(studentId)
             leaveRequestDao.deleteLeavesByStudentId(studentId)
             examMarkDao.deleteMarksByStudentId(studentId)
+            aiQuizAttemptDao.getAllAttempts().filter { it.studentId == studentId }.forEach {
+                aiQuizAttemptDao.deleteAttemptById(it.id)
+            }
             feePaymentsAndChallansCleanup(studentId)
             feeSabilillahDao.deleteFsByStudentId(studentId)
             studentDao.deleteStudentById(studentId)
@@ -827,14 +1163,14 @@ class AcademyRepository(
                 if (studentId in linkedList) {
                     val remaining = linkedList.filter { it != studentId }
                     if (remaining.isEmpty()) {
-                        if (cloudRepo != null && currentCloudUid() != null) {
-                            cloudRepo.deleteVaultAndTicket(parent.id)
+                        runCloudMutationOrQueue("USER_ACCOUNT", parent.id, "DELETE") {
+                            cloudRepo?.deleteVaultAndTicket(parent.id)
                         }
                         userDao.deleteUser(parent)
                     } else {
                         val updatedParent = parent.copy(linkedStudentIds = remaining.joinToString(","))
-                        if (cloudRepo != null && adminUid != null) {
-                            cloudRepo.upsertVaultAndTicket(updatedParent, adminUid)
+                        runCloudMutationOrQueue("USER_ACCOUNT", updatedParent.id, "UPSERT") { uid ->
+                            cloudRepo?.upsertVaultAndTicket(updatedParent, adminUid ?: uid)
                         }
                         userDao.updateUser(updatedParent)
                     }
@@ -918,8 +1254,8 @@ class AcademyRepository(
                     teacherId = syncedTeacher.id,
                     assignedClassIds = syncedTeacher.assignedClassIds
                 )
-                if (cloudRepo != null && adminUid != null) {
-                    cloudRepo.upsertVaultAndTicket(teacherAccount, adminUid)
+                runCloudMutationOrQueue("USER_ACCOUNT", teacherAccount.id, "UPSERT") { uid ->
+                    cloudRepo?.upsertVaultAndTicket(teacherAccount, adminUid ?: uid)
                 }
                 userDao.insertUser(teacherAccount)
             }
@@ -990,8 +1326,8 @@ class AcademyRepository(
                     isActive = syncedTeacher.isActive,
                     createdAt = existingAcc?.createdAt ?: System.currentTimeMillis()
                 )
-                if (cloudRepo != null && adminUid != null) {
-                    cloudRepo.upsertVaultAndTicket(account, adminUid)
+                runCloudMutationOrQueue("USER_ACCOUNT", account.id, "UPSERT") { uid ->
+                    cloudRepo?.upsertVaultAndTicket(account, adminUid ?: uid)
                 }
                 userDao.insertUser(account)
             } else if (existingAcc != null) {
@@ -1002,8 +1338,8 @@ class AcademyRepository(
                     assignedClassIds = syncedTeacher.assignedClassIds,
                     isActive = syncedTeacher.isActive
                 )
-                if (cloudRepo != null && adminUid != null) {
-                    cloudRepo.upsertVaultAndTicket(updatedAcc, adminUid)
+                runCloudMutationOrQueue("USER_ACCOUNT", updatedAcc.id, "UPSERT") { uid ->
+                    cloudRepo?.upsertVaultAndTicket(updatedAcc, adminUid ?: uid)
                 }
                 userDao.updateUser(updatedAcc)
             }
@@ -1020,40 +1356,36 @@ class AcademyRepository(
                 ?: return@withContext Result.failure(IllegalArgumentException("Teacher not found"))
             val adminUid = resolveAdminUidOrNull()
 
-            // 1. Unassign any classes assigned to this teacher
             val allStudents = studentDao.getAllStudents()
             classDao.getAllClasses().filter { it.assignedTeacherId == teacher.id }.forEach { cls ->
                 val clearedCls = cls.copy(assignedTeacherId = "", assignedTeacherName = "")
                 val classStudentIds = allStudents
                     .filter { it.classId == cls.id && it.status != StudentStatus.WITHDRAWN }
                     .map { it.id }
-                if (cloudRepo != null && adminUid != null) {
-                    cloudRepo.createOrUpdateClassCloud(clearedCls, adminUid, classStudentIds)
+                runCloudMutationOrQueue("CLASS", clearedCls.id, "UPSERT") { uid ->
+                    cloudRepo?.createOrUpdateClassCloud(clearedCls, adminUid ?: uid, classStudentIds)
                 }
                 classDao.updateClass(clearedCls)
             }
 
-            // 2. Unassign teacher from students
             allStudents.filter { it.teacherId == teacher.id }.forEach { stud ->
                 val clearedStud = stud.copy(teacherId = "", teacherName = "", updatedAt = System.currentTimeMillis())
-                if (cloudRepo != null && adminUid != null) {
-                    cloudRepo.createOrUpdateStudentCloud(clearedStud, adminUid)
+                runCloudMutationOrQueue("STUDENT", clearedStud.id, "UPSERT") { uid ->
+                    cloudRepo?.createOrUpdateStudentCloud(clearedStud, adminUid ?: uid)
                 }
                 studentDao.updateStudent(clearedStud)
             }
 
-            // 3. Delete Teacher Portal login credentials if present
             val acc = userDao.getUserByTeacherId(teacher.id)
             if (acc != null) {
-                if (cloudRepo != null && currentCloudUid() != null) {
-                    cloudRepo.deleteVaultAndTicket(acc.id)
+                runCloudMutationOrQueue("USER_ACCOUNT", acc.id, "DELETE") {
+                    cloudRepo?.deleteVaultAndTicket(acc.id)
                 }
                 userDao.deleteUser(acc)
             }
 
-            // 4. Delete Teacher record from Cloud & Room
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteTeacherCloud(teacher.id)
+            runCloudMutationOrQueue("TEACHER", teacher.id, "DELETE") {
+                cloudRepo?.deleteTeacherCloud(teacher.id)
             }
             teacherDao.deleteTeacherById(teacher.id)
 
@@ -1090,8 +1422,8 @@ class AcademyRepository(
                 scheduleInfo = scheduleInfo.trim()
             )
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.createOrUpdateClassCloud(academyClass, adminUid, emptyList())
+            runCloudMutationOrQueue("CLASS", academyClass.id, "UPSERT") { uid ->
+                cloudRepo?.createOrUpdateClassCloud(academyClass, adminUid ?: uid, emptyList())
             }
             classDao.insertClass(academyClass)
 
@@ -1131,21 +1463,18 @@ class AcademyRepository(
             val classStudents = allStudents.filter { it.classId == updatedClass.id && it.status != StudentStatus.WITHDRAWN }
             val adminUid = resolveAdminUidOrNull()
 
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.createOrUpdateClassCloud(updatedClass, adminUid, classStudents.map { it.id })
+            runCloudMutationOrQueue("CLASS", updatedClass.id, "UPSERT") { uid ->
+                cloudRepo?.createOrUpdateClassCloud(updatedClass, adminUid ?: uid, classStudents.map { it.id })
             }
             classDao.updateClass(updatedClass)
 
-            // Sync previous teacher if teacher changed
             if (existing.assignedTeacherId.isNotBlank() && existing.assignedTeacherId != resolvedTeacherId) {
                 removeClassFromTeacherInternal(existing.assignedTeacherId, updatedClass.id, adminUid)
             }
-            // Sync newly assigned teacher (or refresh class name on same teacher)
             if (resolvedTeacherId.isNotBlank()) {
                 addClassToTeacherInternal(resolvedTeacherId, updatedClass, adminUid)
             }
 
-            // Update className & teacher assignment on all enrolled students in this class
             classStudents.forEach { stud ->
                 if (stud.className != updatedClass.name ||
                     stud.teacherId != resolvedTeacherId ||
@@ -1157,8 +1486,8 @@ class AcademyRepository(
                         teacherName = resolvedTeacherName,
                         updatedAt = System.currentTimeMillis()
                     )
-                    if (cloudRepo != null && adminUid != null) {
-                        cloudRepo.createOrUpdateStudentCloud(updatedStud, adminUid)
+                    runCloudMutationOrQueue("STUDENT", updatedStud.id, "UPSERT") { uid ->
+                        cloudRepo?.createOrUpdateStudentCloud(updatedStud, adminUid ?: uid)
                     }
                     studentDao.updateStudent(updatedStud)
                 }
@@ -1176,7 +1505,6 @@ class AcademyRepository(
                 ?: return@withContext Result.failure(IllegalArgumentException("Class not found"))
             val adminUid = resolveAdminUidOrNull()
 
-            // 1. Reassign students in this class to unassigned_class so no student is orphaned
             studentDao.getAllStudents().filter { it.classId == existing.id }.forEach { stud ->
                 val reassigned = stud.copy(
                     classId = "unassigned_class",
@@ -1185,13 +1513,12 @@ class AcademyRepository(
                     teacherName = "",
                     updatedAt = System.currentTimeMillis()
                 )
-                if (cloudRepo != null && adminUid != null) {
-                    cloudRepo.createOrUpdateStudentCloud(reassigned, adminUid)
+                runCloudMutationOrQueue("STUDENT", reassigned.id, "UPSERT") { uid ->
+                    cloudRepo?.createOrUpdateStudentCloud(reassigned, adminUid ?: uid)
                 }
                 studentDao.updateStudent(reassigned)
             }
 
-            // 2. Remove class reference from any assigned teachers & their auth tickets
             teacherDao.getAllTeachers().forEach { t ->
                 val ids = FirestoreCloudMappers.parseIdList(t.assignedClassIds)
                 if (existing.id in ids || t.id == existing.assignedTeacherId) {
@@ -1199,9 +1526,8 @@ class AcademyRepository(
                 }
             }
 
-            // 3. Delete class from Cloud & Room
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteClassCloud(existing.id)
+            runCloudMutationOrQueue("CLASS", existing.id, "DELETE") {
+                cloudRepo?.deleteClassCloud(existing.id)
             }
             classDao.deleteClassById(existing.id)
 
@@ -1243,8 +1569,25 @@ class AcademyRepository(
             }
 
             val uid = currentCloudUid()
-            if (cloudRepo != null && uid != null) {
-                cloudRepo.saveAttendanceCloud(list, uid)
+            if (cloudRepo != null && uid != null && isCloudNetworkAvailable()) {
+                try {
+                    cloudRepo.saveAttendanceCloud(list, uid)
+                    list.forEach { clearPendingOpIfAny("ATTENDANCE", it.id) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (isTransientCloudException(e)) {
+                        list.forEach {
+                            enqueuePendingOp("ATTENDANCE", it.id, "UPSERT", "", e.localizedMessage ?: "Network error")
+                        }
+                    } else {
+                        throw e
+                    }
+                }
+            } else if (cloudRepo != null) {
+                list.forEach {
+                    enqueuePendingOp("ATTENDANCE", it.id, "UPSERT", "", "Offline")
+                }
             }
             attendanceDao.insertAttendanceRecords(list)
             if (list.isNotEmpty()) {
@@ -1285,8 +1628,9 @@ class AcademyRepository(
         try {
             val rec = attendanceDao.getAttendanceById(attendanceId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Attendance record not found"))
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteAttendanceRecordCloud(rec.id, rec.studentId)
+            val payload = JSONObject().put("studentId", rec.studentId).toString()
+            runCloudMutationOrQueue("ATTENDANCE", rec.id, "DELETE", payload) {
+                cloudRepo?.deleteAttendanceRecordCloud(rec.id, rec.studentId)
             }
             attendanceDao.deleteAttendanceById(rec.id)
             Result.success(Unit)
@@ -1298,9 +1642,10 @@ class AcademyRepository(
     suspend fun deleteClassAttendanceForDate(classId: String, date: String): Result<Int> = withContext(Dispatchers.IO) {
         try {
             val existing = attendanceDao.getAttendanceByClassAndDate(classId, date)
-            if (cloudRepo != null && currentCloudUid() != null) {
-                for (rec in existing) {
-                    cloudRepo.deleteAttendanceRecordCloud(rec.id, rec.studentId)
+            for (rec in existing) {
+                val payload = JSONObject().put("studentId", rec.studentId).toString()
+                runCloudMutationOrQueue("ATTENDANCE", rec.id, "DELETE", payload) {
+                    cloudRepo?.deleteAttendanceRecordCloud(rec.id, rec.studentId)
                 }
             }
             attendanceDao.deleteAttendanceByClassAndDate(classId, date)
@@ -1353,9 +1698,8 @@ class AcademyRepository(
                 nextTarget = nextTarget.trim()
             )
 
-            val uid = currentCloudUid()
-            if (cloudRepo != null && uid != null) {
-                cloudRepo.recordQuranProgressCloud(record, student.classId, uid)
+            runCloudMutationOrQueue("QURAN", record.id, "UPSERT") { uid ->
+                cloudRepo?.recordQuranProgressCloud(record, student.classId, uid)
             }
             quranProgressDao.insertProgress(record)
             emitNotification(
@@ -1388,9 +1732,8 @@ class AcademyRepository(
                 nextTarget = record.nextTarget.trim(),
                 timestamp = System.currentTimeMillis()
             )
-            val uid = currentCloudUid()
-            if (cloudRepo != null && uid != null) {
-                cloudRepo.upsertQuranProgressCloud(updated, classId, uid)
+            runCloudMutationOrQueue("QURAN", updated.id, "UPSERT") { uid ->
+                cloudRepo?.upsertQuranProgressCloud(updated, classId, uid)
             }
             quranProgressDao.updateProgress(updated)
             emitNotification(
@@ -1412,8 +1755,9 @@ class AcademyRepository(
         try {
             val rec = quranProgressDao.getProgressById(progressId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Progress record not found"))
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteQuranProgressCloud(rec.id, rec.studentId)
+            val payload = JSONObject().put("studentId", rec.studentId).toString()
+            runCloudMutationOrQueue("QURAN", rec.id, "DELETE", payload) {
+                cloudRepo?.deleteQuranProgressCloud(rec.id, rec.studentId)
             }
             quranProgressDao.deleteProgressById(rec.id)
             Result.success(Unit)
@@ -1453,9 +1797,8 @@ class AcademyRepository(
                 teacherRemarks = teacherRemarks.trim(),
                 nextTarget = nextTarget.trim()
             )
-            val uid = currentCloudUid()
-            if (cloudRepo != null && uid != null) {
-                cloudRepo.upsertNamazLogCloud(record, student.classId, uid)
+            runCloudMutationOrQueue("NAMAZ", record.id, "UPSERT") { uid ->
+                cloudRepo?.upsertNamazLogCloud(record, student.classId, uid)
             }
             namazLogDao.insertNamazLog(record)
             emitNotification(
@@ -1488,9 +1831,8 @@ class AcademyRepository(
                 nextTarget = record.nextTarget.trim(),
                 timestamp = System.currentTimeMillis()
             )
-            val uid = currentCloudUid()
-            if (cloudRepo != null && uid != null) {
-                cloudRepo.upsertNamazLogCloud(updated, classId, uid)
+            runCloudMutationOrQueue("NAMAZ", updated.id, "UPSERT") { uid ->
+                cloudRepo?.upsertNamazLogCloud(updated, classId, uid)
             }
             namazLogDao.updateNamazLog(updated)
             emitNotification(
@@ -1512,8 +1854,9 @@ class AcademyRepository(
         try {
             val rec = namazLogDao.getNamazLogById(logId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Namaz log not found"))
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteNamazLogCloud(rec.id, rec.studentId)
+            val payload = JSONObject().put("studentId", rec.studentId).toString()
+            runCloudMutationOrQueue("NAMAZ", rec.id, "DELETE", payload) {
+                cloudRepo?.deleteNamazLogCloud(rec.id, rec.studentId)
             }
             namazLogDao.deleteNamazLogById(rec.id)
             Result.success(Unit)
@@ -1559,9 +1902,8 @@ class AcademyRepository(
                 teacherRemarks = teacherRemarks.trim(),
                 nextTarget = nextTarget.trim()
             )
-            val uid = currentCloudUid()
-            if (cloudRepo != null && uid != null) {
-                cloudRepo.upsertMadniQaidaLogCloud(record, student.classId, uid)
+            runCloudMutationOrQueue("QAIDA", record.id, "UPSERT") { uid ->
+                cloudRepo?.upsertMadniQaidaLogCloud(record, student.classId, uid)
             }
             madniQaidaLogDao.insertQaidaLog(record)
             emitNotification(
@@ -1597,9 +1939,8 @@ class AcademyRepository(
                 nextTarget = record.nextTarget.trim(),
                 timestamp = System.currentTimeMillis()
             )
-            val uid = currentCloudUid()
-            if (cloudRepo != null && uid != null) {
-                cloudRepo.upsertMadniQaidaLogCloud(updated, classId, uid)
+            runCloudMutationOrQueue("QAIDA", updated.id, "UPSERT") { uid ->
+                cloudRepo?.upsertMadniQaidaLogCloud(updated, classId, uid)
             }
             madniQaidaLogDao.updateQaidaLog(updated)
             emitNotification(
@@ -1621,8 +1962,9 @@ class AcademyRepository(
         try {
             val rec = madniQaidaLogDao.getQaidaLogById(logId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Madni Qaida log not found"))
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteMadniQaidaLogCloud(rec.id, rec.studentId)
+            val payload = JSONObject().put("studentId", rec.studentId).toString()
+            runCloudMutationOrQueue("QAIDA", rec.id, "DELETE", payload) {
+                cloudRepo?.deleteMadniQaidaLogCloud(rec.id, rec.studentId)
             }
             madniQaidaLogDao.deleteQaidaLogById(rec.id)
             Result.success(Unit)
@@ -1673,11 +2015,9 @@ class AcademyRepository(
                 status = ApprovalStatus.PENDING
             )
 
-            val uid = currentCloudUid()
-            val saved = if (cloudRepo != null && uid != null) {
-                cloudRepo.submitLeaveRequestCloud(leaveRequest, uid)
-            } else {
-                leaveRequest
+            var saved = leaveRequest
+            runCloudMutationOrQueue("LEAVE", leaveRequest.id, "UPSERT") { uid ->
+                saved = cloudRepo?.submitLeaveRequestCloud(leaveRequest, uid) ?: leaveRequest
             }
             leaveRequestDao.insertLeaveRequest(saved)
             emitNotification(
@@ -1710,8 +2050,15 @@ class AcademyRepository(
             val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
             val newStatus = if (approved) ApprovalStatus.APPROVED else ApprovalStatus.REJECTED
 
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.reviewLeaveRequestCloud(
+            val reviewPayload = JSONObject()
+                .put("approved", approved)
+                .put("reviewerName", reviewerName)
+                .put("reviewerRole", reviewerRole)
+                .put("reviewedDate", today)
+                .put("reviewerRemarks", reviewerRemarks)
+                .toString()
+            runCloudMutationOrQueue("LEAVE", existing.id, "REVIEW", reviewPayload) {
+                cloudRepo?.reviewLeaveRequestCloud(
                     leaveId = existing.id,
                     approved = approved,
                     reviewerName = reviewerName,
@@ -1754,8 +2101,23 @@ class AcademyRepository(
                     )
                 }
                 val uid = currentCloudUid()
-                if (cloudRepo != null && uid != null && attendanceRecords.isNotEmpty()) {
-                    runCatching { cloudRepo.saveAttendanceCloud(attendanceRecords, uid) }
+                if (cloudRepo != null && uid != null && attendanceRecords.isNotEmpty() && isCloudNetworkAvailable()) {
+                    try {
+                        cloudRepo.saveAttendanceCloud(attendanceRecords, uid)
+                        attendanceRecords.forEach { clearPendingOpIfAny("ATTENDANCE", it.id) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (isTransientCloudException(e)) {
+                            attendanceRecords.forEach {
+                                enqueuePendingOp("ATTENDANCE", it.id, "UPSERT", "", e.localizedMessage ?: "Network error")
+                            }
+                        }
+                    }
+                } else if (cloudRepo != null) {
+                    attendanceRecords.forEach {
+                        enqueuePendingOp("ATTENDANCE", it.id, "UPSERT", "", "Offline")
+                    }
                 }
                 attendanceDao.insertAttendanceRecords(attendanceRecords)
             }
@@ -1787,8 +2149,9 @@ class AcademyRepository(
         try {
             val rec = leaveRequestDao.getLeaveById(leaveId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Leave request not found"))
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteLeaveRequestCloud(rec.id, rec.studentId)
+            val payload = JSONObject().put("studentId", rec.studentId).toString()
+            runCloudMutationOrQueue("LEAVE", rec.id, "DELETE", payload) {
+                cloudRepo?.deleteLeaveRequestCloud(rec.id, rec.studentId)
             }
             leaveRequestDao.deleteLeaveById(rec.id)
             Result.success(Unit)
@@ -1871,8 +2234,8 @@ class AcademyRepository(
                 updatedAt = now
             )
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.upsertExamCloud(exam, adminUid)
+            runCloudMutationOrQueue("EXAM", exam.id, "UPSERT") { uid ->
+                cloudRepo?.upsertExamCloud(exam, adminUid ?: uid)
             }
             examDao.insertExam(exam)
             val actionWord = if (existing == null) "Scheduled" else "Updated"
@@ -1908,11 +2271,20 @@ class AcademyRepository(
             val existing = examDao.getExamById(examId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Exam not found"))
             val linkedMarks = examMarkDao.getMarksByExam(existing.id)
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteExamCloud(existing.id, linkedMarks)
+            val marksArr = JSONArray().apply {
+                linkedMarks.forEach { mk ->
+                    put(JSONObject().put("id", mk.id).put("studentId", mk.studentId))
+                }
+            }
+            val payload = JSONObject().put("marks", marksArr).toString()
+            runCloudMutationOrQueue("EXAM", existing.id, "DELETE", payload) {
+                cloudRepo?.deleteExamCloud(existing.id, linkedMarks)
             }
             examMarkDao.deleteMarksByExamId(existing.id)
             examDao.deleteExamById(existing.id)
+            linkedMarks.map { it.studentId }.distinct().forEach { sid ->
+                runCatching { syncStudentBoardResult(sid) }
+            }
             Result.success(existing.title)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1981,11 +2353,11 @@ class AcademyRepository(
                 gradedByTeacherName = gradedByTeacherName.ifBlank { student.teacherName.ifBlank { "Academy Ustad" } },
                 timestamp = System.currentTimeMillis()
             )
-            val uid = currentCloudUid()
-            if (cloudRepo != null && uid != null) {
-                cloudRepo.upsertExamMarkCloud(record, uid)
+            runCloudMutationOrQueue("EXAM_MARK", record.id, "UPSERT") { uid ->
+                cloudRepo?.upsertExamMarkCloud(record, uid)
             }
             examMarkDao.insertMark(record)
+            runCatching { syncStudentBoardResult(record.studentId) }
             val scoreText = if (record.isAbsent) "Absent" else "${record.obtainedMarks.toInt()}/${record.totalMarks.toInt()} (${record.grade})"
             val notifyRoles = if (emitAdminTeacherNotice) "ADMIN,TEACHER,PARENT" else "PARENT"
             emitNotification(
@@ -2048,10 +2420,12 @@ class AcademyRepository(
         try {
             val existing = examMarkDao.getMarkById(markId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Marks record not found"))
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteExamMarkCloud(existing.id, existing.studentId)
+            val payload = JSONObject().put("studentId", existing.studentId).toString()
+            runCloudMutationOrQueue("EXAM_MARK", existing.id, "DELETE", payload) {
+                cloudRepo?.deleteExamMarkCloud(existing.id, existing.studentId)
             }
             examMarkDao.deleteMarkById(existing.id)
+            runCatching { syncStudentBoardResult(existing.studentId) }
             Result.success("${existing.studentName} (${existing.examTitle})")
         } catch (e: Exception) {
             Result.failure(e)
@@ -2146,8 +2520,8 @@ class AcademyRepository(
             )
 
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.createChallanCloud(challan, adminUid)
+            runCloudMutationOrQueue("CHALLAN", challan.id, "UPSERT") { uid ->
+                cloudRepo?.createChallanCloud(challan, adminUid ?: uid)
             }
             feeChallanDao.insertChallan(challan)
             emitNotification(
@@ -2224,8 +2598,8 @@ class AcademyRepository(
                 remarks = challan.remarks.trim()
             )
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.upsertChallanCloud(updated, adminUid)
+            runCloudMutationOrQueue("CHALLAN", updated.id, "UPSERT") { uid ->
+                cloudRepo?.upsertChallanCloud(updated, adminUid ?: uid)
             }
             feeChallanDao.updateChallan(updated)
             Result.success(updated)
@@ -2239,8 +2613,13 @@ class AcademyRepository(
             val challan = feeChallanDao.getChallanById(challanId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Challan not found"))
             val linkedPayments = feePaymentDao.getPaymentsByChallan(challan.id)
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteChallanCloud(challan.id, challan.studentId, linkedPayments.map { it.id })
+            val payArr = JSONArray().apply { linkedPayments.forEach { put(it.id) } }
+            val payload = JSONObject()
+                .put("studentId", challan.studentId)
+                .put("paymentIds", payArr)
+                .toString()
+            runCloudMutationOrQueue("CHALLAN", challan.id, "DELETE", payload) {
+                cloudRepo?.deleteChallanCloud(challan.id, challan.studentId, linkedPayments.map { it.id })
             }
             feePaymentDao.deletePaymentsByChallanId(challan.id)
             feeChallanDao.deleteChallanById(challan.id)
@@ -2259,8 +2638,16 @@ class AcademyRepository(
         transactionId: String = ""
     ): Result<FeePayment> = withContext(Dispatchers.IO) {
         try {
+            val localChallanCheck = feeChallanDao.getChallanById(challanId)
+            if (localChallanCheck != null && localChallanCheck.status == ChallanStatus.PAID) {
+                return@withContext Result.failure(IllegalStateException("This challan is already marked PAID."))
+            }
+            if (amount <= 0.0) {
+                return@withContext Result.failure(IllegalArgumentException("Payment amount must be greater than 0"))
+            }
+
             val uid = currentCloudUid()
-            if (cloudRepo != null && uid != null) {
+            if (cloudRepo != null && uid != null && isCloudNetworkAvailable()) {
                 val cloudResult = cloudRepo.recordPaymentCloud(
                     challanId = challanId,
                     amount = amount,
@@ -2270,7 +2657,9 @@ class AcademyRepository(
                     transactionId = transactionId,
                     callerUid = uid
                 )
-                return@withContext cloudResult.onSuccess { payment ->
+                val cloudErr = cloudResult.exceptionOrNull()
+                if (cloudResult.isSuccess) {
+                    val payment = cloudResult.getOrThrow()
                     feePaymentDao.insertPayment(payment)
                     val localChallan = feeChallanDao.getChallanById(challanId)
                     if (localChallan != null) {
@@ -2301,15 +2690,14 @@ class AcademyRepository(
                         targetStudentId = payment.studentId,
                         targetClassId = localChallan?.classId ?: ""
                     )
+                    return@withContext Result.success(payment)
+                } else if (cloudErr != null && !isTransientCloudException(cloudErr as? Exception ?: Exception(cloudErr))) {
+                    return@withContext Result.failure(cloudErr)
                 }
             }
 
-            val challan = feeChallanDao.getChallanById(challanId)
+            val challan = localChallanCheck
                 ?: return@withContext Result.failure(IllegalArgumentException("Challan not found"))
-
-            if (amount <= 0) {
-                return@withContext Result.failure(IllegalArgumentException("Payment amount must be greater than 0"))
-            }
 
             val newPaid = challan.amountPaid + amount
             val newRemaining = (challan.totalPayable - newPaid).coerceAtLeast(0.0)
@@ -2325,8 +2713,10 @@ class AcademyRepository(
             } else {
                 "REC-${System.currentTimeMillis().toString().takeLast(6)}"
             }
+            val payId = FirestoreCloudMappers.sanitizeId("pay_${UUID.randomUUID().toString().take(12)}")
 
             val payment = FeePayment(
+                id = payId,
                 challanId = challanId,
                 challanNumber = challan.challanNumber,
                 studentId = challan.studentId,
@@ -2347,9 +2737,21 @@ class AcademyRepository(
                     status = newStatus,
                     paymentDate = paymentDate,
                     paymentMethod = paymentMethod,
-                    transactionRef = receiptNo
+                    transactionRef = receiptNo,
+                    remarks = remarks.trim()
                 )
             )
+            if (cloudRepo != null) {
+                val payload = JSONObject()
+                    .put("challanId", challanId)
+                    .put("amount", amount)
+                    .put("paymentMethod", paymentMethod)
+                    .put("receivedBy", receivedBy)
+                    .put("remarks", remarks.trim())
+                    .put("transactionId", transactionId)
+                    .toString()
+                enqueuePendingOp("RECORD_PAYMENT", payId, "UPSERT", payload, "Offline payment queued")
+            }
             emitNotification(
                 title = "Fee Payment Received • ${payment.studentName}",
                 message = "Rs. ${payment.amount.toInt()} paid via ${payment.paymentMethod} for Challan #${payment.challanNumber} (${payment.receiptNumber}).",
@@ -2401,8 +2803,9 @@ class AcademyRepository(
             } else null
 
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.updatePaymentAndSyncChallanCloud(cleanedPayment, updatedChallan, adminUid)
+            val payload = JSONObject().put("challanId", cleanedPayment.challanId).toString()
+            runCloudMutationOrQueue("PAYMENT", cleanedPayment.id, "UPSERT", payload) { uid ->
+                cloudRepo?.updatePaymentAndSyncChallanCloud(cleanedPayment, updatedChallan, adminUid ?: uid)
             }
             Result.success(cleanedPayment)
         } catch (e: Exception) {
@@ -2440,8 +2843,12 @@ class AcademyRepository(
             } else null
 
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.deletePaymentAndSyncChallanCloud(existing.id, existing.studentId, updatedChallan, adminUid)
+            val payload = JSONObject()
+                .put("studentId", existing.studentId)
+                .put("challanId", existing.challanId)
+                .toString()
+            runCloudMutationOrQueue("PAYMENT", existing.id, "DELETE", payload) { uid ->
+                cloudRepo?.deletePaymentAndSyncChallanCloud(existing.id, existing.studentId, updatedChallan, adminUid ?: uid)
             }
             Result.success(existing.receiptNumber)
         } catch (e: Exception) {
@@ -2477,9 +2884,11 @@ class AcademyRepository(
             )
             val updatedStudent = student.copy(isFsEligible = true, fsStatus = "Pending")
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.upsertFsRecordCloud(record, adminUid)
-                cloudRepo.createOrUpdateStudentCloud(updatedStudent, adminUid)
+            runCloudMutationOrQueue("FS", record.id, "UPSERT") { uid ->
+                cloudRepo?.upsertFsRecordCloud(record, adminUid ?: uid)
+            }
+            runCloudMutationOrQueue("STUDENT", updatedStudent.id, "UPSERT") { uid ->
+                cloudRepo?.createOrUpdateStudentCloud(updatedStudent, adminUid ?: uid)
             }
             feeSabilillahDao.insertFsRecord(record)
             studentDao.updateStudent(updatedStudent)
@@ -2491,8 +2900,8 @@ class AcademyRepository(
 
     suspend fun updateFsRecord(record: FeeSabilillahRecord) = withContext(Dispatchers.IO) {
         val adminUid = resolveAdminUidOrNull()
-        if (cloudRepo != null && adminUid != null) {
-            cloudRepo.upsertFsRecordCloud(record, adminUid)
+        runCloudMutationOrQueue("FS", record.id, "UPSERT") { uid ->
+            cloudRepo?.upsertFsRecordCloud(record, adminUid ?: uid)
         }
         feeSabilillahDao.updateFsRecord(record)
 
@@ -2507,8 +2916,8 @@ class AcademyRepository(
                 isFsEligible = record.approvalStatus == ApprovalStatus.APPROVED,
                 fsStatus = statusLabel
             )
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.createOrUpdateStudentCloud(updatedStudent, adminUid)
+            runCloudMutationOrQueue("STUDENT", updatedStudent.id, "UPSERT") { uid ->
+                cloudRepo?.createOrUpdateStudentCloud(updatedStudent, adminUid ?: uid)
             }
             studentDao.updateStudent(updatedStudent)
         }
@@ -2527,16 +2936,16 @@ class AcademyRepository(
             val record = feeSabilillahDao.getFsById(fsId)
                 ?: return@withContext Result.failure(IllegalArgumentException("FS record not found"))
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteFsRecordCloud(record.id)
+            runCloudMutationOrQueue("FS", record.id, "DELETE") {
+                cloudRepo?.deleteFsRecordCloud(record.id)
             }
             feeSabilillahDao.deleteFsById(record.id)
 
             val student = studentDao.getStudentById(record.studentId)
             if (student != null) {
                 val resetStudent = student.copy(isFsEligible = false, fsStatus = "None")
-                if (cloudRepo != null && adminUid != null) {
-                    cloudRepo.createOrUpdateStudentCloud(resetStudent, adminUid)
+                runCloudMutationOrQueue("STUDENT", resetStudent.id, "UPSERT") { uid ->
+                    cloudRepo?.createOrUpdateStudentCloud(resetStudent, adminUid ?: uid)
                 }
                 studentDao.updateStudent(resetStudent)
             }
@@ -2558,8 +2967,8 @@ class AcademyRepository(
                 date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
             )
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.createAnnouncementCloud(announcement, adminUid)
+            runCloudMutationOrQueue("ANNOUNCEMENT", announcement.id, "UPSERT") { uid ->
+                cloudRepo?.createAnnouncementCloud(announcement, adminUid ?: uid)
             }
             announcementDao.insertAnnouncement(announcement)
             val rolesCsv = when (targetRole.trim()) {
@@ -2588,8 +2997,8 @@ class AcademyRepository(
                 content = announcement.content.trim()
             )
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.upsertAnnouncementCloud(updated, adminUid)
+            runCloudMutationOrQueue("ANNOUNCEMENT", updated.id, "UPSERT") { uid ->
+                cloudRepo?.upsertAnnouncementCloud(updated, adminUid ?: uid)
             }
             announcementDao.updateAnnouncement(updated)
             Result.success(updated)
@@ -2602,8 +3011,8 @@ class AcademyRepository(
         try {
             val existing = announcementDao.getAnnouncementById(announcementId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Announcement not found"))
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteAnnouncementCloud(existing.id)
+            runCloudMutationOrQueue("ANNOUNCEMENT", existing.id, "DELETE") {
+                cloudRepo?.deleteAnnouncementCloud(existing.id)
             }
             announcementDao.deleteAnnouncementById(existing.id)
             Result.success(existing.title)
@@ -2647,8 +3056,8 @@ class AcademyRepository(
                 updatedAt = now
             )
             val adminUid = resolveAdminUidOrNull()
-            if (cloudRepo != null && adminUid != null) {
-                cloudRepo.upsertHolidayCloud(holiday, adminUid)
+            runCloudMutationOrQueue("HOLIDAY", holiday.id, "UPSERT") { uid ->
+                cloudRepo?.upsertHolidayCloud(holiday, adminUid ?: uid)
             }
             holidayDao.insertHoliday(holiday)
             if (existing == null) {
@@ -2672,8 +3081,8 @@ class AcademyRepository(
         try {
             val existing = holidayDao.getHolidayById(holidayId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Holiday record not found"))
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteHolidayCloud(existing.id)
+            runCloudMutationOrQueue("HOLIDAY", existing.id, "DELETE") {
+                cloudRepo?.deleteHolidayCloud(existing.id)
             }
             holidayDao.deleteHolidayById(existing.id)
             Result.success(existing.title)
@@ -2783,9 +3192,9 @@ class AcademyRepository(
                 updatedAt = now
             )
 
-            val uid = currentCloudUid()
-            if (cloudRepo != null && uid != null) {
-                cloudRepo.upsertOnlineClassCloud(session, uid, actorRole)
+            val payload = JSONObject().put("actorRole", actorRole.name).toString()
+            runCloudMutationOrQueue("ONLINE_CLASS", session.id, "UPSERT", payload) { uid ->
+                cloudRepo?.upsertOnlineClassCloud(session, uid, actorRole)
             }
             onlineClassDao.insertOnlineClass(session)
 
@@ -2859,9 +3268,9 @@ class AcademyRepository(
                 status = newStatus,
                 updatedAt = System.currentTimeMillis()
             )
-            val uid = currentCloudUid()
-            if (cloudRepo != null && uid != null) {
-                cloudRepo.upsertOnlineClassCloud(updated, uid, activePortalRole)
+            val payload = JSONObject().put("actorRole", activePortalRole.name).toString()
+            runCloudMutationOrQueue("ONLINE_CLASS", updated.id, "UPSERT", payload) { uid ->
+                cloudRepo?.upsertOnlineClassCloud(updated, uid, activePortalRole)
             }
             onlineClassDao.insertOnlineClass(updated)
 
@@ -2892,11 +3301,475 @@ class AcademyRepository(
                     SecurityException("Access Denied: You can only remove online classes for your assigned Halaqahs.")
                 )
             }
-            if (cloudRepo != null && currentCloudUid() != null) {
-                cloudRepo.deleteOnlineClassCloud(existing.id)
+            runCloudMutationOrQueue("ONLINE_CLASS", existing.id, "DELETE") {
+                cloudRepo?.deleteOnlineClassCloud(existing.id)
             }
             onlineClassDao.deleteOnlineClassById(existing.id)
             Result.success(existing.title)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // --- Offline Sync Queue Replay + AI Islamic Quiz Auto-Grade Upload ---
+
+    suspend fun flushPendingSyncQueue(): Int = withContext(Dispatchers.IO) {
+        val uid = currentCloudUid() ?: return@withContext 0
+        val cloud = cloudRepo ?: return@withContext 0
+        if (!isCloudNetworkAvailable()) return@withContext 0
+
+        val allOps = pendingSyncDao.getAllPendingOps()
+        if (allOps.isEmpty()) return@withContext 0
+
+        val priority = mapOf(
+            "CLASS" to 1,
+            "TEACHER" to 2,
+            "STUDENT" to 3,
+            "USER_ACCOUNT" to 4,
+            "EXAM" to 5,
+            "CHALLAN" to 6,
+            "EXAM_MARK" to 7,
+            "BOARD_RESULT" to 8,
+            "PAYMENT" to 7,
+            "RECORD_PAYMENT" to 7,
+            "FS" to 7,
+            "ATTENDANCE" to 8,
+            "QURAN" to 8,
+            "NAMAZ" to 8,
+            "QAIDA" to 8,
+            "LEAVE" to 8,
+            "ANNOUNCEMENT" to 8,
+            "HOLIDAY" to 8,
+            "ONLINE_CLASS" to 8,
+            "AI_QUIZ_ATTEMPT" to 9,
+            "NOTIFICATION" to 10
+        )
+
+        val sortedOps = allOps.sortedWith(
+            compareBy<PendingSyncEntity> { priority[it.entityType] ?: 99 }.thenBy { it.updatedAt }
+        )
+
+        val adminUid = runCatching { cloud.resolveAcademyAdminUid(uid) }.getOrNull() ?: uid
+        var syncedCount = 0
+
+        for (op in sortedOps) {
+            if (!isCloudNetworkAvailable()) break
+            try {
+                val json = if (op.payloadJson.isNotBlank()) runCatching { JSONObject(op.payloadJson) }.getOrNull() else null
+                when (op.entityType) {
+                    "CLASS" -> if (op.operation == "DELETE") {
+                        cloud.deleteClassCloud(op.entityId)
+                    } else {
+                        val cls = classDao.getClassById(op.entityId)
+                        if (cls != null) {
+                            val studIds = studentDao.getAllStudents()
+                                .filter { it.classId == cls.id && it.status != StudentStatus.WITHDRAWN }
+                                .map { it.id }
+                            cloud.createOrUpdateClassCloud(cls, adminUid, studIds)
+                        }
+                    }
+
+                    "TEACHER" -> if (op.operation == "DELETE") {
+                        cloud.deleteTeacherCloud(op.entityId)
+                    } else {
+                        teacherDao.getTeacherById(op.entityId)?.let {
+                            cloud.createOrUpdateTeacherCloud(it, adminUid)
+                        }
+                    }
+
+                    "STUDENT" -> if (op.operation == "DELETE") {
+                        cloud.withdrawStudentPermanentlyCloud(op.entityId)
+                    } else {
+                        studentDao.getStudentById(op.entityId)?.let {
+                            cloud.createOrUpdateStudentCloud(it, adminUid)
+                        }
+                    }
+
+                    "USER_ACCOUNT" -> if (op.operation == "DELETE") {
+                        cloud.deleteVaultAndTicket(op.entityId)
+                    } else {
+                        userDao.getUserById(op.entityId)?.let { acc ->
+                            cloud.upsertVaultAndTicket(
+                                account = acc,
+                                adminUid = adminUid,
+                                activeCallerUid = if (acc.role == UserRole.ADMIN) uid else null
+                            )
+                        }
+                    }
+
+                    "EXAM" -> if (op.operation == "DELETE") {
+                        val dummyMarks = mutableListOf<ExamMarkRecord>()
+                        val arr = json?.optJSONArray("marks")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                dummyMarks += ExamMarkRecord(
+                                    id = obj.optString("id"),
+                                    examId = op.entityId,
+                                    examTitle = "",
+                                    examType = ExamType.TEST,
+                                    subjectName = "",
+                                    examDate = "",
+                                    academicTerm = "",
+                                    classId = "",
+                                    className = "",
+                                    studentId = obj.optString("studentId"),
+                                    studentName = "",
+                                    admissionNumber = "",
+                                    obtainedMarks = 0.0,
+                                    totalMarks = 100.0,
+                                    passingMarks = 40.0,
+                                    grade = "F",
+                                    isAbsent = false,
+                                    remarks = "",
+                                    gradedByTeacherId = "",
+                                    gradedByTeacherName = ""
+                                )
+                            }
+                        }
+                        cloud.deleteExamCloud(op.entityId, dummyMarks)
+                    } else {
+                        examDao.getExamById(op.entityId)?.let {
+                            cloud.upsertExamCloud(it, adminUid)
+                        }
+                    }
+
+                    "EXAM_MARK" -> if (op.operation == "DELETE") {
+                        val sid = json?.optString("studentId").orEmpty()
+                        cloud.deleteExamMarkCloud(op.entityId, sid)
+                    } else {
+                        examMarkDao.getMarkById(op.entityId)?.let {
+                            cloud.upsertExamMarkCloud(it, uid)
+                        }
+                    }
+
+                    "CHALLAN" -> if (op.operation == "DELETE") {
+                        val sid = json?.optString("studentId").orEmpty()
+                        val payIds = buildList {
+                            val arr = json?.optJSONArray("paymentIds")
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    add(arr.optString(i))
+                                }
+                            }
+                        }
+                        cloud.deleteChallanCloud(op.entityId, sid, payIds)
+                    } else {
+                        feeChallanDao.getChallanById(op.entityId)?.let {
+                            cloud.upsertChallanCloud(it, adminUid)
+                        }
+                    }
+
+                    "PAYMENT" -> if (op.operation == "DELETE") {
+                        val sid = json?.optString("studentId").orEmpty()
+                        val chId = json?.optString("challanId").orEmpty()
+                        val ch = if (chId.isNotBlank()) feeChallanDao.getChallanById(chId) else null
+                        cloud.deletePaymentAndSyncChallanCloud(op.entityId, sid, ch, adminUid)
+                    } else {
+                        val pay = feePaymentDao.getPaymentById(op.entityId)
+                        if (pay != null) {
+                            val ch = feeChallanDao.getChallanById(pay.challanId)
+                            cloud.updatePaymentAndSyncChallanCloud(pay, ch, adminUid)
+                        }
+                    }
+
+                    "RECORD_PAYMENT" -> {
+                        val chId = json?.optString("challanId").orEmpty()
+                        val amt = json?.optDouble("amount") ?: 0.0
+                        if (chId.isNotBlank() && amt > 0.0) {
+                            val res = cloud.recordPaymentCloud(
+                                challanId = chId,
+                                amount = amt,
+                                paymentMethod = json?.optString("paymentMethod").orEmpty(),
+                                receivedBy = json?.optString("receivedBy").orEmpty(),
+                                remarks = json?.optString("remarks").orEmpty(),
+                                transactionId = json?.optString("transactionId").orEmpty(),
+                                callerUid = uid
+                            )
+                            res.onSuccess { cloudPay ->
+                                feePaymentDao.deletePaymentById(op.entityId)
+                                feePaymentDao.insertPayment(cloudPay)
+                            }.onFailure { err ->
+                                val ex = err as? Exception ?: Exception(err)
+                                if (isTransientCloudException(ex)) {
+                                    throw ex
+                                }
+                            }
+                        }
+                    }
+
+                    "FS" -> if (op.operation == "DELETE") {
+                        cloud.deleteFsRecordCloud(op.entityId)
+                    } else {
+                        feeSabilillahDao.getFsById(op.entityId)?.let {
+                            cloud.upsertFsRecordCloud(it, adminUid)
+                        }
+                    }
+
+                    "ATTENDANCE" -> if (op.operation == "DELETE") {
+                        val sid = json?.optString("studentId").orEmpty()
+                        cloud.deleteAttendanceRecordCloud(op.entityId, sid)
+                    } else {
+                        attendanceDao.getAttendanceById(op.entityId)?.let {
+                            cloud.saveAttendanceCloud(listOf(it), uid)
+                        }
+                    }
+
+                    "QURAN" -> if (op.operation == "DELETE") {
+                        val sid = json?.optString("studentId").orEmpty()
+                        cloud.deleteQuranProgressCloud(op.entityId, sid)
+                    } else {
+                        quranProgressDao.getProgressById(op.entityId)?.let { rec ->
+                            val classId = studentDao.getStudentById(rec.studentId)?.classId ?: "unassigned_class"
+                            cloud.upsertQuranProgressCloud(rec, classId, uid)
+                        }
+                    }
+
+                    "NAMAZ" -> if (op.operation == "DELETE") {
+                        val sid = json?.optString("studentId").orEmpty()
+                        cloud.deleteNamazLogCloud(op.entityId, sid)
+                    } else {
+                        namazLogDao.getNamazLogById(op.entityId)?.let { rec ->
+                            val classId = studentDao.getStudentById(rec.studentId)?.classId ?: "unassigned_class"
+                            cloud.upsertNamazLogCloud(rec, classId, uid)
+                        }
+                    }
+
+                    "QAIDA" -> if (op.operation == "DELETE") {
+                        val sid = json?.optString("studentId").orEmpty()
+                        cloud.deleteMadniQaidaLogCloud(op.entityId, sid)
+                    } else {
+                        madniQaidaLogDao.getQaidaLogById(op.entityId)?.let { rec ->
+                            val classId = studentDao.getStudentById(rec.studentId)?.classId ?: "unassigned_class"
+                            cloud.upsertMadniQaidaLogCloud(rec, classId, uid)
+                        }
+                    }
+
+                    "LEAVE" -> when (op.operation) {
+                        "DELETE" -> {
+                            val sid = json?.optString("studentId").orEmpty()
+                            cloud.deleteLeaveRequestCloud(op.entityId, sid)
+                        }
+                        "REVIEW" -> {
+                            cloud.reviewLeaveRequestCloud(
+                                leaveId = op.entityId,
+                                approved = json?.optBoolean("approved") ?: false,
+                                reviewerName = json?.optString("reviewerName").orEmpty(),
+                                reviewerRole = json?.optString("reviewerRole").orEmpty(),
+                                reviewedDate = json?.optString("reviewedDate").orEmpty(),
+                                reviewerRemarks = json?.optString("reviewerRemarks").orEmpty()
+                            )
+                        }
+                        else -> {
+                            leaveRequestDao.getLeaveById(op.entityId)?.let {
+                                cloud.submitLeaveRequestCloud(it, uid)
+                            }
+                        }
+                    }
+
+                    "ANNOUNCEMENT" -> if (op.operation == "DELETE") {
+                        cloud.deleteAnnouncementCloud(op.entityId)
+                    } else {
+                        announcementDao.getAnnouncementById(op.entityId)?.let {
+                            cloud.upsertAnnouncementCloud(it, adminUid)
+                        }
+                    }
+
+                    "HOLIDAY" -> if (op.operation == "DELETE") {
+                        cloud.deleteHolidayCloud(op.entityId)
+                    } else {
+                        holidayDao.getHolidayById(op.entityId)?.let {
+                            cloud.upsertHolidayCloud(it, adminUid)
+                        }
+                    }
+
+                    "ONLINE_CLASS" -> if (op.operation == "DELETE") {
+                        cloud.deleteOnlineClassCloud(op.entityId)
+                    } else {
+                        onlineClassDao.getOnlineClassById(op.entityId)?.let { session ->
+                            val role = runCatching {
+                                UserRole.valueOf(json?.optString("actorRole") ?: activePortalRole.name)
+                            }.getOrDefault(activePortalRole)
+                            cloud.upsertOnlineClassCloud(session, uid, role)
+                        }
+                    }
+
+                    "AI_QUIZ_ATTEMPT" -> {
+                        aiQuizAttemptDao.getAttemptById(op.entityId)?.let {
+                            cloud.upsertAiQuizAttemptCloud(it.copy(submittedByUid = uid), uid)
+                        }
+                    }
+
+                    "NOTIFICATION" -> {
+                        notificationDao.getAllNotifications().firstOrNull { it.id == op.entityId }?.let {
+                            cloud.publishNotificationCloud(it, uid)
+                        }
+                    }
+
+                    "BOARD_RESULT" -> {
+                        buildLocalBoardResultSummary(op.entityId)?.let { summary ->
+                            cloud.upsertBoardResultCloud(summary, uid)
+                        }
+                    }
+                }
+                pendingSyncDao.deletePendingOp(op.opKey)
+                syncedCount++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isTransientCloudException(e)) {
+                    pendingSyncDao.upsertPendingOp(
+                        op.copy(
+                            retryCount = op.retryCount + 1,
+                            lastError = (e.localizedMessage ?: "Retry scheduled").take(250),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                } else {
+                    Log.e("AcademyRepository", "Dropping non-retryable sync op ${op.opKey}: ${e.localizedMessage}")
+                    pendingSyncDao.deletePendingOp(op.opKey)
+                }
+            }
+        }
+        syncedCount
+    }
+
+    suspend fun submitAiQuizAndUploadMarks(
+        studentId: String?,
+        topic: AiQuizTopic,
+        difficulty: AiQuizDifficulty,
+        quizTitle: String,
+        totalQuestions: Int,
+        correctAnswers: Int,
+        isGeneratedByAi: Boolean,
+        submittedByRole: UserRole,
+        submittedByName: String
+    ): Result<AiQuizAttempt> = withContext(Dispatchers.IO) {
+        try {
+            val safeTotalQ = totalQuestions.coerceIn(1, 20)
+            val safeCorrect = correctAnswers.coerceIn(0, safeTotalQ)
+            val totalMarks = safeTotalQ * 10.0
+            val obtainedMarks = safeCorrect * 10.0
+            val passingMarks = totalMarks * 0.5
+            val grade = ExamGradeHelper.computeGrade(obtainedMarks, totalMarks, passingMarks, isAbsent = false)
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val compactDate = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+            val student = studentId?.takeIf { it.isNotBlank() }?.let { studentDao.getStudentById(it) }
+            val hasValidClass = student != null &&
+                student.classId.isNotBlank() &&
+                student.classId != "unassigned_class" &&
+                classDao.getClassById(student.classId) != null
+
+            var uploadedExamId = "none"
+            var uploadedMarkId = "none"
+
+            if (student != null && hasValidClass) {
+                val examId = FirestoreCloudMappers.sanitizeId(
+                    "aiq_${topic.name.lowercase(Locale.US)}_${compactDate}_${student.classId}"
+                )
+                val existingExam = examDao.getExamById(examId)
+                val effectiveTotalMarks = maxOf(existingExam?.totalMarks ?: 0.0, totalMarks)
+                val effectivePassingMarks = maxOf(existingExam?.passingMarks ?: 0.0, passingMarks)
+                val aiExam = AcademyExam(
+                    id = examId,
+                    title = "AI Quiz: ${topic.displayLabel} ($today)".take(150),
+                    examType = ExamType.TEST,
+                    subjectName = topic.displayLabel.take(120),
+                    classId = student.classId,
+                    className = student.className.ifBlank { "Halaqah" }.take(120),
+                    academicTerm = "AI Quiz Auto-Grade",
+                    examDate = today,
+                    totalMarks = effectiveTotalMarks,
+                    passingMarks = effectivePassingMarks,
+                    instructions = "Automated AI Islamic Quiz (${difficulty.displayLabel})",
+                    createdByAdminName = "AI Islamic Quiz",
+                    createdAt = existingExam?.createdAt ?: System.currentTimeMillis(),
+                    updatedAt = System.currentTimeMillis()
+                )
+                if (existingExam == null || existingExam.totalMarks < effectiveTotalMarks) {
+                    val adminUid = resolveAdminUidOrNull()
+                    runCloudMutationOrQueue("EXAM", aiExam.id, "UPSERT") { uid ->
+                        cloudRepo?.upsertExamCloud(aiExam, adminUid ?: uid)
+                    }
+                    examDao.insertExam(aiExam)
+                }
+                uploadedExamId = aiExam.id
+
+                val markId = FirestoreCloudMappers.sanitizeId("mark_${aiExam.id}_${student.id}")
+                val aiMarkGrade = ExamGradeHelper.computeGrade(obtainedMarks, aiExam.totalMarks, aiExam.passingMarks, false)
+                val aiMark = ExamMarkRecord(
+                    id = markId,
+                    examId = aiExam.id,
+                    examTitle = aiExam.title,
+                    examType = ExamType.TEST,
+                    subjectName = aiExam.subjectName,
+                    examDate = today,
+                    academicTerm = "AI Quiz Auto-Grade",
+                    classId = student.classId,
+                    className = student.className.ifBlank { "Halaqah" }.take(120),
+                    studentId = student.id,
+                    studentName = student.fullName.take(120),
+                    admissionNumber = student.admissionNumber.ifBlank { "HQA" }.take(40),
+                    obtainedMarks = obtainedMarks,
+                    totalMarks = aiExam.totalMarks,
+                    passingMarks = aiExam.passingMarks,
+                    grade = aiMarkGrade,
+                    isAbsent = false,
+                    remarks = "AI Quiz (${difficulty.name}): $safeCorrect/$safeTotalQ correct • ${quizTitle.take(80)}".take(300),
+                    gradedByTeacherId = "ai_quiz_bot",
+                    gradedByTeacherName = "AI Islamic Quiz",
+                    timestamp = System.currentTimeMillis()
+                )
+                runCloudMutationOrQueue("EXAM_MARK", aiMark.id, "UPSERT") { uid ->
+                    cloudRepo?.upsertExamMarkCloud(aiMark, uid)
+                }
+                examMarkDao.insertMark(aiMark)
+                uploadedMarkId = aiMark.id
+                runCatching { syncStudentBoardResult(student.id) }
+            }
+
+            val attempt = AiQuizAttempt(
+                id = FirestoreCloudMappers.sanitizeId("aiatt_${UUID.randomUUID().toString().take(12)}"),
+                studentId = student?.id ?: "practice",
+                studentName = student?.fullName ?: "Academy Practice",
+                admissionNumber = student?.admissionNumber?.ifBlank { "HQA" } ?: "PRACTICE",
+                classId = if (hasValidClass) student!!.classId else "unassigned_class",
+                className = if (hasValidClass) student!!.className.ifBlank { "Halaqah" } else "Practice Mode",
+                topic = topic.displayLabel.take(80),
+                difficulty = difficulty.name,
+                totalQuestions = safeTotalQ,
+                correctAnswers = safeCorrect,
+                obtainedMarks = obtainedMarks,
+                totalMarks = totalMarks,
+                grade = grade,
+                quizTitle = quizTitle.trim().take(160).ifBlank { topic.displayLabel },
+                examId = uploadedExamId,
+                markId = uploadedMarkId,
+                submittedByRole = submittedByRole.name,
+                submittedByName = submittedByName.trim().ifBlank { submittedByRole.name }.take(120),
+                submittedByUid = currentCloudUid() ?: activeCloudUid ?: "offline_local",
+                isGeneratedByAi = isGeneratedByAi,
+                attemptedDate = today,
+                createdAt = System.currentTimeMillis()
+            )
+            runCloudMutationOrQueue("AI_QUIZ_ATTEMPT", attempt.id, "UPSERT") { uid ->
+                cloudRepo?.upsertAiQuizAttemptCloud(attempt.copy(submittedByUid = uid), uid)
+            }
+            aiQuizAttemptDao.insertAttempt(attempt)
+
+            if (student != null && hasValidClass) {
+                emitNotification(
+                    title = "AI Quiz Result Uploaded • ${student.fullName}",
+                    message = "${topic.displayLabel} (${difficulty.name}): $safeCorrect/$safeTotalQ correct (${obtainedMarks.toInt()}/${totalMarks.toInt()} • $grade) added to Exam Portal.",
+                    category = NotificationCategory.EXAM_MARKS,
+                    targetRoles = "ADMIN,TEACHER,PARENT",
+                    targetStudentId = student.id,
+                    targetClassId = student.classId,
+                    targetTeacherId = student.teacherId
+                )
+            }
+
+            Result.success(attempt)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2957,6 +3830,118 @@ class AcademyRepository(
         }
     }
 
+    suspend fun buildLocalBoardResultSummary(studentId: String): BoardResultSummary? = withContext(Dispatchers.IO) {
+        val student = studentDao.getStudentById(studentId) ?: return@withContext null
+        // Official BISE Board Result appears ONLY after Admin or Teacher explicitly uploads exam marks
+        val marks = examMarkDao.getMarksByStudent(student.id).filter { it.gradedByTeacherId != "ai_quiz_bot" }
+        if (marks.isEmpty()) return@withContext null
+        val acadId = currentAcademyId()
+        val acadName = settings.academyName.ifBlank { "Hafiz Quran Academy" }
+        val subjects = marks.map { mk ->
+            BoardResultSubjectEntry(
+                examId = mk.examId,
+                examTitle = mk.examTitle,
+                subjectName = mk.subjectName.ifBlank { mk.examTitle },
+                examType = mk.examType.name,
+                examDate = mk.examDate,
+                obtainedMarks = mk.obtainedMarks,
+                totalMarks = mk.totalMarks,
+                passingMarks = mk.passingMarks,
+                grade = mk.grade,
+                isAbsent = mk.isAbsent
+            )
+        }
+        val totalObt = subjects.sumOf { if (it.isAbsent) 0.0 else it.obtainedMarks }
+        val totalMax = subjects.sumOf { it.totalMarks }
+        val pct = if (totalMax > 0.0) (totalObt / totalMax) * 100.0 else 0.0
+        val failedAny = subjects.any { it.isAbsent || it.obtainedMarks < it.passingMarks }
+        val status = when {
+            failedAny -> "COMPARTMENT / RE-EXAM"
+            pct >= 80.0 -> "PASS (DISTINCTION)"
+            else -> "PASS"
+        }
+        val overallGrade = ExamGradeHelper.computeGrade(
+            obtainedMarks = totalObt,
+            totalMarks = totalMax.coerceAtLeast(1.0),
+            passingMarks = (totalMax * 0.4).coerceAtLeast(0.0),
+            isAbsent = false
+        )
+        val latestTerm = marks.firstOrNull { it.academicTerm.isNotBlank() }?.academicTerm ?: "2026-2027"
+        BoardResultSummary(
+            resultId = FirestoreCloudMappers.boardResultDocId(acadId, student.admissionNumber),
+            academyId = acadId,
+            academyName = acadName,
+            rollNumber = student.admissionNumber.trim().uppercase(Locale.US),
+            studentId = student.id,
+            studentName = student.fullName,
+            guardianName = student.guardianName,
+            classId = student.classId,
+            className = student.className,
+            quranLevel = student.quranLevel,
+            academicTerm = latestTerm,
+            totalObtained = totalObt,
+            totalMax = totalMax,
+            percentage = pct,
+            overallGrade = overallGrade,
+            resultStatus = status,
+            subjects = subjects,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun syncStudentBoardResult(studentId: String) = withContext(Dispatchers.IO) {
+        val student = studentDao.getStudentById(studentId)
+        val summary = buildLocalBoardResultSummary(studentId)
+        if (summary == null) {
+            if (student != null && isCloudNetworkAvailable() && currentCloudUid() != null) {
+                runCatching {
+                    cloudRepo?.deleteBoardResultCloud(currentAcademyId(), student.admissionNumber)
+                }
+            }
+            return@withContext
+        }
+        runCloudMutationOrQueue("BOARD_RESULT", studentId, "UPSERT") { uid ->
+            cloudRepo?.upsertBoardResultCloud(summary, uid)
+        }
+    }
+
+    suspend fun lookupBoardResultByRollNo(
+        rollNo: String,
+        preferredAcademyIds: List<String> = emptyList(),
+        strictSingleAcademy: Boolean = false
+    ): Result<BoardResultSummary?> = withContext(Dispatchers.IO) {
+        val cleanRoll = rollNo.trim().uppercase(Locale.US)
+        if (cleanRoll.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("براہِ کرم درست رول نمبر درج کریں۔"))
+        }
+        // 1. Check local Room students if currently signed in to an academy
+        val localStudent = studentDao.getAllStudents().firstOrNull {
+            it.admissionNumber.trim().equals(cleanRoll, ignoreCase = true)
+        }
+        if (localStudent != null) {
+            val summary = buildLocalBoardResultSummary(localStudent.id)
+            if (summary != null) {
+                runCatching {
+                    val uid = currentCloudUid()
+                    if (uid != null && isCloudNetworkAvailable()) {
+                        cloudRepo?.upsertBoardResultCloud(summary, uid)
+                    }
+                }
+                return@withContext Result.success(summary)
+            }
+            // Student exists in this signed-in academy, and no official Admin/Teacher marks have been uploaded yet!
+            return@withContext Result.success(null)
+        }
+        // 2. Query Firestore `/board_results/{resultId}` directly (`allow get`)
+        val cloud = cloudRepo
+        if (cloud == null || !isCloudNetworkAvailable()) {
+            return@withContext Result.failure(
+                IllegalStateException("آن لائن رزلٹ چیک کرنے کے لیے انٹرنیٹ کنکشن ضروری ہے۔")
+            )
+        }
+        cloud.lookupBoardResultByRollNoCloud(cleanRoll, preferredAcademyIds, strictSingleAcademy)
+    }
+
     suspend fun seedDefaultSchedulesIfEmpty() = withContext(Dispatchers.IO) {
         val sch1 = ScheduleItem(
             id = "sch_hifz1_sabaq",
@@ -2993,7 +3978,10 @@ class AcademyRepository(
 
     // --- Seed Initial Data if empty (Local-only / Unit Test mode) ---
     suspend fun seedInitialDataIfEmpty() = withContext(Dispatchers.IO) {
-        if (classDao.getAllClasses().isNotEmpty()) return@withContext
+        if (classDao.getAllClasses().isNotEmpty()) {
+            ensureOfflineFallbackAccounts()
+            return@withContext
+        }
 
         // 1. Classes
         val hifzClass1 = AcademyClass(

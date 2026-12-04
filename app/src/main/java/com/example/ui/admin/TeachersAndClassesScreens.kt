@@ -29,6 +29,11 @@ import com.example.data.models.UserRole
 import com.example.ui.AcademyViewModel
 import com.example.ui.components.EmptyPlaceholderCard
 import com.example.ui.components.StatusBadge
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.adaptiveNeutralChipBg
+import com.example.ui.theme.adaptiveNeutralChipFg
+import com.example.ui.theme.adaptiveSuccessBg
+import com.example.ui.theme.adaptiveSuccessFg
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -124,10 +129,11 @@ fun TeachersScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    val isDark = LocalIsDarkTheme.current
                                     if (teacher.isActive) {
-                                        StatusBadge("ACTIVE", Color(0xFFD1E7DD), Color(0xFF0F5132))
+                                        StatusBadge("ACTIVE", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
                                     } else {
-                                        StatusBadge("INACTIVE", Color(0xFFE5E7EB), Color(0xFF374151))
+                                        StatusBadge("INACTIVE", adaptiveNeutralChipBg(isDark), adaptiveNeutralChipFg(isDark))
                                     }
                                 }
 
@@ -639,10 +645,11 @@ fun ClassesScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    val isDark = LocalIsDarkTheme.current
                                     StatusBadge(
                                         "$enrolledCount / ${cls.capacity} Students",
-                                        Color(0xFFD1E7DD),
-                                        Color(0xFF0F5132)
+                                        adaptiveSuccessBg(isDark),
+                                        adaptiveSuccessFg(isDark)
                                     )
                                 }
 

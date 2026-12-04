@@ -11,15 +11,41 @@ import com.example.R
 import com.example.data.models.AcademySettings
 import com.example.data.models.FeeChallan
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
 import com.google.zxing.EncodeHintType
+import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.BitMatrix
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import java.text.NumberFormat
 import java.util.Locale
+
+data class ChallanQrScanInfo(
+    val rawPayload: String,
+    val isStudentChallanQr: Boolean = false,
+    val isRaastPaymentQr: Boolean = false,
+    val studentName: String = "",
+    val rollNumber: String = "",
+    val challanNumber: String = "",
+    val className: String = "",
+    val billingPeriod: String = "",
+    val dueDate: String = "",
+    val totalPayable: String = "",
+    val amountPaid: String = "",
+    val remainingDue: String = "",
+    val status: String = "",
+    val academyName: String = "",
+    val payTo: String = "",
+    val raastIban: String = ""
+)
 
 object QrCodeGenerator {
 
     const val DEFAULT_EASYPAISA_IBAN = "PK23TMFB0000000095651623"
+    const val PLACEHOLDER_IBAN = "PK00HQA0000000000000000"
 
     /**
      * Official SBP Raast / EasyPaisa P2P Static QR payload decoded directly from
@@ -34,6 +60,100 @@ object QrCodeGenerator {
      */
     const val OFFICIAL_EASYPAISA_RAAST_QR =
         "0002020102110202000424PK23TMFB000000009565162310048E1D"
+
+    /**
+     * Builds human-readable Fee Challan verification QR payload so scanning with ANY mobile
+     * camera / QR scanner app immediately shows the Student's Name, Roll No. (Admission #),
+     * Challan #, Class, Billing Month, Due Date, Payable, Paid, Remaining Balance & Status.
+     */
+    fun buildChallanInfoQrPayload(
+        challan: FeeChallan,
+        settings: AcademySettings = AcademySettings()
+    ): String {
+        val formatter = NumberFormat.getNumberInstance(Locale.US)
+        val rollNo = challan.admissionNumber.trim().ifBlank { "N/A" }
+        val student = challan.studentName.trim().ifBlank { "Student" }
+        val ep = settings.easyPaisaNumber.trim().takeIf { it.isNotBlank() && it != "Not Set" }
+        val jc = settings.jazzCashNumber.trim().takeIf { it.isNotBlank() && it != "Not Set" }
+        val payLine = listOfNotNull(
+            ep?.let { "EP:$it" },
+            jc?.let { "JC:$it" }
+        ).joinToString(" | ").ifBlank { settings.onlineAccountTitle }
+
+        return buildString {
+            appendLine("STUDENT: $student")
+            appendLine("ROLL NO: $rollNo")
+            appendLine("CHALLAN NO: ${challan.challanNumber}")
+            appendLine("CLASS: ${challan.className}")
+            appendLine("MONTH: ${challan.billingMonth} ${challan.billingYear}")
+            appendLine("DUE DATE: ${challan.dueDate}")
+            appendLine("TOTAL PAYABLE: PKR ${formatter.format(challan.totalPayable.toLong())}")
+            if (challan.amountPaid > 0.0) {
+                appendLine("PAID: PKR ${formatter.format(challan.amountPaid.toLong())}")
+            }
+            appendLine("REMAINING DUE: PKR ${formatter.format(challan.remainingBalance.toLong())}")
+            appendLine("STATUS: ${challan.status.name}")
+            appendLine("ACADEMY: ${settings.academyName.ifBlank { "Hafiz Quran Academy" }}")
+            append("PAY TO: $payLine")
+        }
+    }
+
+    /**
+     * Parses any scanned Fee Challan QR or Raast Payment QR payload into structured display fields.
+     */
+    fun parseChallanQrDetails(rawPayload: String): ChallanQrScanInfo {
+        val trimmed = rawPayload.trim()
+        if (trimmed.isBlank()) return ChallanQrScanInfo(rawPayload = "")
+        val lines = trimmed.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val fields = mutableMapOf<String, String>()
+        for (line in lines) {
+            val idx = line.indexOf(':')
+            if (idx > 0) {
+                val key = line.substring(0, idx).trim().uppercase(Locale.US)
+                val value = line.substring(idx + 1).trim()
+                fields[key] = value
+            }
+        }
+        val hasStudentInfo = fields.containsKey("STUDENT") || fields.containsKey("ROLL NO")
+        val ibanMatch = Regex("(PK\\d{2}[A-Z0-9]{12,30})").find(trimmed.uppercase(Locale.US))
+        val isRaast = ibanMatch != null && trimmed.startsWith("000202")
+        return ChallanQrScanInfo(
+            rawPayload = trimmed,
+            isStudentChallanQr = hasStudentInfo,
+            isRaastPaymentQr = isRaast,
+            studentName = fields["STUDENT"].orEmpty(),
+            rollNumber = fields["ROLL NO"].orEmpty(),
+            challanNumber = fields["CHALLAN NO"].orEmpty(),
+            className = fields["CLASS"].orEmpty(),
+            billingPeriod = fields["MONTH"].orEmpty(),
+            dueDate = fields["DUE DATE"].orEmpty(),
+            totalPayable = fields["TOTAL PAYABLE"].orEmpty(),
+            amountPaid = fields["PAID"].orEmpty(),
+            remainingDue = fields["REMAINING DUE"].orEmpty(),
+            status = fields["STATUS"].orEmpty(),
+            academyName = fields["ACADEMY"].orEmpty(),
+            payTo = fields["PAY TO"].orEmpty(),
+            raastIban = ibanMatch?.value.orEmpty()
+        )
+    }
+
+    /**
+     * Decodes a QR Code Bitmap cleanly via ZXing for instant in-app Challan verification.
+     */
+    fun decodeQrFromBitmap(bitmap: Bitmap): String? = runCatching {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return@runCatching null
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val source = RGBLuminanceSource(w, h, pixels)
+        val binary = BinaryBitmap(HybridBinarizer(source))
+        val hints = mapOf(
+            DecodeHintType.TRY_HARDER to true,
+            DecodeHintType.CHARACTER_SET to "UTF-8"
+        )
+        QRCodeReader().decode(binary, hints).text
+    }.getOrNull()
 
     /**
      * Encodes the QR payload into an exact 1-cell-per-module ZXing BitMatrix
@@ -67,7 +187,8 @@ object QrCodeGenerator {
         content: String,
         bounds: RectF,
         foregroundColor: Int = Color.BLACK,
-        backgroundColor: Int = Color.WHITE
+        backgroundColor: Int = Color.WHITE,
+        quietZoneModules: Int = 4
     ) {
         val bgPaint = Paint().apply {
             color = backgroundColor
@@ -82,19 +203,20 @@ object QrCodeGenerator {
 
         canvas.drawRect(bounds, bgPaint)
 
-        val matrix = encodeQrMatrix(content, ErrorCorrectionLevel.L, quietZoneModules = 4)
+        val matrix = encodeQrMatrix(content, ErrorCorrectionLevel.L, quietZoneModules = quietZoneModules)
         val modulesX = matrix.width.coerceAtLeast(1)
         val modulesY = matrix.height.coerceAtLeast(1)
         val cellW = bounds.width() / modulesX.toFloat()
         val cellH = bounds.height() / modulesY.toFloat()
 
+        val fudge = if (cellW >= 3f && cellH >= 3f) 0.05f else 0f
         for (my in 0 until modulesY) {
             val top = bounds.top + my * cellH
-            val bottom = top + cellH + 0.05f
+            val bottom = bounds.top + (my + 1) * cellH + fudge
             for (mx in 0 until modulesX) {
                 if (matrix.get(mx, my)) {
                     val left = bounds.left + mx * cellW
-                    val right = left + cellW + 0.05f
+                    val right = bounds.left + (mx + 1) * cellW + fudge
                     canvas.drawRect(left, top, right, bottom, fgPaint)
                 }
             }
@@ -102,9 +224,9 @@ object QrCodeGenerator {
     }
 
     /**
-     * Loads the official verified EasyPaisa / Raast QR bitmap for the given Challan.
-     * Uses the genuine bundled EasyPaisa QR bitmap when matching the official account,
-     * or generates a compliant Static Raast IBAN QR if the admin customized the IBAN.
+     * Loads the verified EasyPaisa / Raast QR bitmap for the given Challan.
+     * Uses the bundled EasyPaisa QR bitmap ONLY when the account matches MUHAMMAD RIZWAN's official
+     * EasyPaisa payload; otherwise generates a fresh QR for the current Admin's custom account/IBAN.
      */
     fun loadChallanQrBitmap(
         context: Context?,
@@ -178,20 +300,28 @@ object QrCodeGenerator {
     }
 
     /**
-     * Returns the 100% verified Official EasyPaisa / SBP Raast Static P2P QR payload
-     * (`0002020102110202000424PK23TMFB000000009565162310048E1D`) so scanning in EasyPaisa,
-     * JazzCash (Raast), or any Pakistani Banking App opens MUHAMMAD RIZWAN (03493895409)
-     * reliably without backend "Scan Failed" errors.
+     * Returns the SBP Raast P2P Static QR payload for the active Admin's EasyPaisa / Raast IBAN.
+     * For the main academy (`PK23TMFB0000000095651623`), returns the exact official EasyPaisa QR.
+     * For custom academies that haven't set an IBAN yet, falls back to the student's Challan Info QR.
      */
     fun buildEasyPaisaPayload(
-        @Suppress("UNUSED_PARAMETER") challan: FeeChallan? = null,
+        challan: FeeChallan? = null,
         settings: AcademySettings = AcademySettings()
     ): String {
-        if (settings.easyPaisaRaastQrPayload.isNotBlank()) {
-            return settings.easyPaisaRaastQrPayload.trim()
+        val iban = settings.easyPaisaIban.trim().uppercase(Locale.US)
+        val explicitPayload = settings.easyPaisaRaastQrPayload.trim()
+        if (explicitPayload.isNotBlank() &&
+            (explicitPayload != OFFICIAL_EASYPAISA_RAAST_QR || iban == DEFAULT_EASYPAISA_IBAN)
+        ) {
+            return explicitPayload
         }
-        val iban = settings.easyPaisaIban.trim().ifBlank { DEFAULT_EASYPAISA_IBAN }
-        return buildRaastStaticIbanQr(iban)
+        if (iban.startsWith("PK") && iban.length >= 16 && iban != PLACEHOLDER_IBAN) {
+            return buildRaastStaticIbanQr(iban)
+        }
+        if (challan != null) {
+            return buildChallanInfoQrPayload(challan, settings)
+        }
+        return buildRaastStaticIbanQr(DEFAULT_EASYPAISA_IBAN)
     }
 
     /**

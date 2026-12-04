@@ -584,3 +584,125 @@ data class AcademyHoliday(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
+
+enum class AiQuizTopic(val displayLabel: String, val subtitle: String) {
+    QURAN("قرآنِ مجید اور سورتوں کا علم", "سورتیں، آیات، مکی/مدنی اور ترجمہ"),
+    MADNI_QAIDA("مدنی قاعدہ اور تجوید", "حروف، حرکات، مد، قلقلہ اور نون ساکن"),
+    NAMAZ("نماز، وضو اور فرائض", "فرائضِ وضو، سنن، تسبیحات اور ارکانِ نماز"),
+    MASNOON_DUAS("مسنون دعائیں اور اذکار", "روزمرہ کی مسنون دعائیں اور آداب"),
+    SEERAH("سیرتِ نبوی ﷺ اور اسلامی آداب", "اخلاقِ نبوی ﷺ، صحابہ کرام اور اسلامی تاریخ")
+}
+
+enum class AiQuizDifficulty(val displayLabel: String) {
+    EASY("آسان • بنیادی"),
+    MEDIUM("درمیانہ • معیاری"),
+    HARD("مشکل • حفظ و تجوید")
+}
+
+data class AiQuizQuestion(
+    val questionText: String,
+    val arabicText: String = "",
+    val options: List<String>,
+    val correctIndex: Int,
+    val explanation: String
+)
+
+data class GeneratedAiQuiz(
+    val id: String = UUID.randomUUID().toString(),
+    val topic: AiQuizTopic,
+    val difficulty: AiQuizDifficulty,
+    val title: String,
+    val questions: List<AiQuizQuestion>,
+    val isFromOfflineCache: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "cached_ai_quizzes")
+data class CachedAiQuiz(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val topic: String,
+    val difficulty: String,
+    val title: String,
+    val questionsJson: String,
+    val questionCount: Int,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "ai_quiz_attempts")
+data class AiQuizAttempt(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val studentId: String,
+    val studentName: String,
+    val admissionNumber: String,
+    val classId: String,
+    val className: String,
+    val topic: String,
+    val difficulty: String,
+    val totalQuestions: Int,
+    val correctAnswers: Int,
+    val obtainedMarks: Double,
+    val totalMarks: Double,
+    val grade: String,
+    val quizTitle: String,
+    val examId: String,
+    val markId: String,
+    val submittedByRole: String,
+    val submittedByName: String,
+    val submittedByUid: String = "",
+    val isGeneratedByAi: Boolean = true,
+    val attemptedDate: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "pending_sync_ops")
+data class PendingSyncEntity(
+    @PrimaryKey val opKey: String,
+    val entityType: String,
+    val entityId: String,
+    val operation: String,
+    val payloadJson: String = "",
+    val retryCount: Int = 0,
+    val lastError: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+enum class AppThemeMode(val displayLabel: String, val urduLabel: String) {
+    SYSTEM("System Default", "سسٹم کے مطابق"),
+    LIGHT("Light Mode", "لائٹ موڈ"),
+    DARK("Dark Mode", "ڈارک موڈ")
+}
+
+data class BoardResultSubjectEntry(
+    val examId: String = "",
+    val examTitle: String = "",
+    val subjectName: String = "",
+    val examType: String = "TEST",
+    val examDate: String = "",
+    val obtainedMarks: Double = 0.0,
+    val totalMarks: Double = 100.0,
+    val passingMarks: Double = 40.0,
+    val grade: String = "",
+    val isAbsent: Boolean = false
+)
+
+data class BoardResultSummary(
+    val resultId: String = "",
+    val academyId: String = "",
+    val academyName: String = "Hafiz Quran Academy",
+    val rollNumber: String = "",
+    val studentId: String = "",
+    val studentName: String = "",
+    val guardianName: String = "",
+    val classId: String = "",
+    val className: String = "",
+    val quranLevel: String = "",
+    val academicTerm: String = "2026-2027",
+    val totalObtained: Double = 0.0,
+    val totalMax: Double = 0.0,
+    val percentage: Double = 0.0,
+    val overallGrade: String = "",
+    val resultStatus: String = "PASS",
+    val subjects: List<BoardResultSubjectEntry> = emptyList(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
