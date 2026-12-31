@@ -82,12 +82,14 @@ fun PortalCredentialsScreen(
 
     val teacherCount = remember(accounts) { accounts.count { it.role == UserRole.TEACHER } }
     val parentCount = remember(accounts) { accounts.count { it.role == UserRole.PARENT } }
+    val studentCount = remember(accounts) { accounts.count { it.role == UserRole.STUDENT } }
 
     fun formatShareMessage(account: UserAccount): String {
         val dedicatedAppName = when (account.role) {
             UserRole.ADMIN -> "HQA Admin App"
             UserRole.TEACHER -> "HQA Teacher App"
             UserRole.PARENT -> "HQA Parent App"
+            UserRole.STUDENT -> "HQA Student App"
         }
         return buildString {
             appendLine("Assalam-o-Alaikum!")
@@ -147,7 +149,7 @@ fun PortalCredentialsScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = "Teachers ($teacherCount) & Parents ($parentCount) ke logins Edit, Reset ya Remove karein.",
+                            text = "Teachers ($teacherCount), Parents ($parentCount) & Students ($studentCount) ke logins manage karein.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                         )
@@ -209,6 +211,13 @@ fun PortalCredentialsScreen(
                 }
                 item {
                     FilterChip(
+                        selected = roleFilter == UserRole.STUDENT,
+                        onClick = { roleFilter = if (roleFilter == UserRole.STUDENT) null else UserRole.STUDENT },
+                        label = { Text("Students ($studentCount)") }
+                    )
+                }
+                item {
+                    FilterChip(
                         selected = roleFilter == UserRole.ADMIN,
                         onClick = { roleFilter = if (roleFilter == UserRole.ADMIN) null else UserRole.ADMIN },
                         label = { Text("Admin") }
@@ -257,12 +266,27 @@ fun PortalCredentialsScreen(
                             },
                             onShareCredentials = {
                                 val shareText = formatShareMessage(account)
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "Hafiz Quran Academy Login")
-                                    putExtra(Intent.EXTRA_TEXT, shareText)
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, "Send Login via WhatsApp / SMS"))
+                                com.example.util.ParentCredentialMessenger.shareViaChooser(
+                                    context = context,
+                                    subject = "Hafiz Quran Academy Login",
+                                    message = shareText
+                                )
+                            },
+                            onSendWhatsApp = {
+                                val shareText = formatShareMessage(account)
+                                com.example.util.ParentCredentialMessenger.launchWhatsAppMessage(
+                                    context = context,
+                                    rawPhone = account.phone,
+                                    message = shareText
+                                )
+                            },
+                            onSendSms = {
+                                val shareText = formatShareMessage(account)
+                                com.example.util.ParentCredentialMessenger.launchSmsMessage(
+                                    context = context,
+                                    rawPhone = account.phone,
+                                    message = shareText
+                                )
                             }
                         )
                     }
@@ -353,7 +377,9 @@ private fun CredentialVaultCard(
     onDelete: (() -> Unit)?,
     onToggleActive: (Boolean) -> Unit,
     onCopyCredentials: () -> Unit,
-    onShareCredentials: () -> Unit
+    onShareCredentials: () -> Unit,
+    onSendWhatsApp: () -> Unit,
+    onSendSms: () -> Unit
 ) {
     var showPassword by remember { mutableStateOf(false) }
 
@@ -398,6 +424,7 @@ private fun CredentialVaultCard(
                         UserRole.ADMIN -> StatusBadge("ADMIN APP", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
                         UserRole.TEACHER -> StatusBadge("TEACHER APP", adaptivePurpleBg(isDark), adaptivePurpleFg(isDark))
                         UserRole.PARENT -> StatusBadge("PARENT APP", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                        UserRole.STUDENT -> StatusBadge("STUDENT APP", Color(0xFFCCFBF1), Color(0xFF0F766E))
                     }
                     if (!account.isActive) {
                         StatusBadge("SUSPENDED", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
@@ -414,10 +441,10 @@ private fun CredentialVaultCard(
                 )
             }
 
-            if (account.role == UserRole.PARENT && linkedStudentNames.isNotBlank()) {
+            if ((account.role == UserRole.PARENT || account.role == UserRole.STUDENT) && linkedStudentNames.isNotBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Linked Children: $linkedStudentNames",
+                    text = if (account.role == UserRole.STUDENT) "Linked Student: $linkedStudentNames" else "Linked Children: $linkedStudentNames",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -467,12 +494,32 @@ private fun CredentialVaultCard(
                             )
                         }
                         IconButton(
+                            onClick = onSendWhatsApp,
+                            modifier = Modifier.testTag("whatsapp_credential_${account.username}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Chat,
+                                contentDescription = "Send Login via WhatsApp",
+                                tint = Color(0xFF15803D)
+                            )
+                        }
+                        IconButton(
+                            onClick = onSendSms,
+                            modifier = Modifier.testTag("sms_credential_${account.username}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Sms,
+                                contentDescription = "Send Login via SMS",
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        IconButton(
                             onClick = onShareCredentials,
                             modifier = Modifier.testTag("share_credential_${account.username}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Share,
-                                contentDescription = "Send Login via WhatsApp or SMS",
+                                contentDescription = "Share Login via Other Apps",
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }

@@ -153,6 +153,12 @@ object FirestoreCloudMappers {
             certificateNumber = getString("certificateNumber") ?: "",
             finalGrade = getString("finalGrade") ?: "",
             certificateRemarks = getString("certificateRemarks") ?: "",
+            photoUri = getString("photoUri") ?: "",
+            branchId = getString("branchId") ?: "",
+            branchName = getString("branchName") ?: "Main Campus",
+            hifazStartDate = getString("hifazStartDate") ?: "",
+            hifazCompletionDate = getString("hifazCompletionDate") ?: "",
+            completedParasCsv = getString("completedParasCsv") ?: "",
             createdAt = getEpochMillis("createdAt"),
             updatedAt = getEpochMillis("updatedAt")
         )
@@ -202,6 +208,7 @@ object FirestoreCloudMappers {
             mistakesCount = (getLong("mistakesCount") ?: 0L).toInt(),
             teacherRemarks = getString("teacherRemarks") ?: "",
             nextTarget = getString("nextTarget") ?: "",
+            isLessonCompleted = getBoolean("isLessonCompleted") ?: true,
             timestamp = getEpochMillis("updatedAt")
         )
     }
@@ -295,6 +302,7 @@ object FirestoreCloudMappers {
             studentId = getString("studentId") ?: "",
             admissionNumber = getString("admissionNumber") ?: "",
             studentName = getString("studentName") ?: "",
+            guardianName = getString("guardianName") ?: "",
             classId = getString("classId") ?: "",
             className = getString("className") ?: "",
             billingMonth = getString("billingMonth") ?: "",
@@ -302,6 +310,7 @@ object FirestoreCloudMappers {
             issueDate = getString("issueDate") ?: "",
             dueDate = getString("dueDate") ?: "",
             monthlyTuitionFee = getDouble("monthlyTuitionFee") ?: 0.0,
+            admissionFee = getDouble("admissionFee") ?: 0.0,
             additionalCharges = getDouble("additionalCharges") ?: 0.0,
             discountAmount = getDouble("discountAmount") ?: 0.0,
             fsAssistanceAmount = getDouble("fsAssistanceAmount") ?: 0.0,
@@ -571,6 +580,12 @@ object FirestoreCloudMappers {
         "certificateNumber" to s.certificateNumber.take(60),
         "finalGrade" to s.finalGrade.take(80),
         "certificateRemarks" to s.certificateRemarks.take(350),
+        "photoUri" to s.photoUri.take(500),
+        "branchId" to s.branchId.take(128),
+        "branchName" to s.branchName.take(120).ifBlank { "Main Campus" },
+        "hifazStartDate" to s.hifazStartDate.take(30),
+        "hifazCompletionDate" to s.hifazCompletionDate.take(30),
+        "completedParasCsv" to s.completedParasCsv.take(250),
         "recentAttendanceIds" to recentAttIds.map { sanitizeId(it) }.distinct().take(40),
         "recentProgressIds" to recentProgIds.map { sanitizeId(it) }.distinct().take(30),
         "recentNamazIds" to recentNamazIds.map { sanitizeId(it) }.distinct().take(30),
@@ -633,6 +648,7 @@ object FirestoreCloudMappers {
         "mistakesCount" to p.mistakesCount.coerceIn(0, 200),
         "teacherRemarks" to p.teacherRemarks.take(350),
         "nextTarget" to p.nextTarget.take(200),
+        "isLessonCompleted" to p.isLessonCompleted,
         "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -737,6 +753,7 @@ object FirestoreCloudMappers {
         "studentId" to sanitizeId(ch.studentId),
         "admissionNumber" to ch.admissionNumber.take(40).ifBlank { "HQA-0001" },
         "studentName" to ch.studentName.take(120).ifBlank { "Student" },
+        "guardianName" to ch.guardianName.take(120),
         "classId" to sanitizeId(ch.classId),
         "className" to ch.className.take(120).ifBlank { "Halaqah" },
         "billingMonth" to ch.billingMonth.take(30).ifBlank { "October" },
@@ -744,6 +761,7 @@ object FirestoreCloudMappers {
         "issueDate" to ch.issueDate.take(25).ifBlank { "2026-10-01" },
         "dueDate" to ch.dueDate.take(25).ifBlank { "2026-10-10" },
         "monthlyTuitionFee" to ch.monthlyTuitionFee.coerceIn(0.0, 1000000.0),
+        "admissionFee" to ch.admissionFee.coerceIn(0.0, 1000000.0),
         "additionalCharges" to ch.additionalCharges.coerceIn(0.0, 1000000.0),
         "discountAmount" to ch.discountAmount.coerceIn(0.0, 1000000.0),
         "fsAssistanceAmount" to ch.fsAssistanceAmount.coerceIn(0.0, 1000000.0),
@@ -1540,6 +1558,14 @@ object FirestoreCloudMappers {
             else "Transfer fee to $acadName ($accountTitle) via EasyPaisa ($epNum), JazzCash ($jcNum), or Bank Transfer."
         val signatory = getString("authorizedSignatory")?.takeIf { it.isNotBlank() }
             ?: defaults.authorizedSignatory
+        val logoFilePath = getString("logoFilePath") ?: ""
+        val academicSession = getString("academicSession")?.takeIf { it.isNotBlank() } ?: defaults.academicSession
+        val challanDueDay = (getLong("challanDueDay") ?: defaults.challanDueDay.toLong()).toInt().coerceIn(1, 28)
+        val defaultAdmissionFee = (getDouble("defaultAdmissionFee") ?: defaults.defaultAdmissionFee).coerceIn(0.0, 500000.0)
+        val challanPrefix = getString("challanPrefix")?.takeIf { it.isNotBlank() } ?: defaults.challanPrefix
+        val certificateHeaderNote = getString("certificateHeaderNote")?.takeIf { it.isNotBlank() } ?: defaults.certificateHeaderNote
+        val teacherSignatureLabel = getString("teacherSignatureLabel")?.takeIf { it.isNotBlank() } ?: defaults.teacherSignatureLabel
+        val languageCode = getString("languageCode")?.takeIf { it in listOf("EN", "UR", "BI") } ?: defaults.languageCode
 
         return AcademySettings(
             academyName = acadName,
@@ -1557,7 +1583,15 @@ object FirestoreCloudMappers {
             bankName = bankName,
             bankAccountNumber = bankAccNum,
             paymentInstructions = payInstr,
-            authorizedSignatory = signatory
+            authorizedSignatory = signatory,
+            logoFilePath = logoFilePath,
+            academicSession = academicSession,
+            challanDueDay = challanDueDay,
+            defaultAdmissionFee = defaultAdmissionFee,
+            challanPrefix = challanPrefix,
+            certificateHeaderNote = certificateHeaderNote,
+            teacherSignatureLabel = teacherSignatureLabel,
+            languageCode = languageCode
         )
     }
 
@@ -1570,6 +1604,9 @@ object FirestoreCloudMappers {
         val cleanJc = settings.jazzCashNumber.trim().take(30).ifBlank { "Not Set" }
         val cleanTitle = settings.onlineAccountTitle.trim().take(120).ifBlank { cleanName }
         val cleanIban = settings.easyPaisaIban.trim().uppercase(Locale.US).take(40).ifBlank { "PK00HQA0000000000000000" }
+        val safeLang = settings.languageCode.trim().uppercase(Locale.US).let {
+            if (it in listOf("EN", "UR", "BI")) it else "BI"
+        }
         return mapOf(
             "academyName" to cleanName,
             "easyPaisaNumber" to cleanEp,
@@ -1586,7 +1623,376 @@ object FirestoreCloudMappers {
             "paymentInstructions" to settings.paymentInstructions.trim().take(500),
             "authorizedSignatory" to settings.authorizedSignatory.trim().take(120),
             "easyPaisaRaastQrPayload" to computedRaastPayload.trim().take(500),
+            "logoFilePath" to settings.logoFilePath.trim().take(400),
+            "academicSession" to settings.academicSession.trim().take(60),
+            "challanDueDay" to settings.challanDueDay.coerceIn(1, 28),
+            "defaultAdmissionFee" to settings.defaultAdmissionFee.coerceIn(0.0, 500000.0),
+            "challanPrefix" to settings.challanPrefix.trim().take(20),
+            "certificateHeaderNote" to settings.certificateHeaderNote.trim().take(200),
+            "teacherSignatureLabel" to settings.teacherSignatureLabel.trim().take(100),
+            "languageCode" to safeLang,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    // --- 7 New Collection Mappers & Strict Builders ---
+
+    fun DocumentSnapshot.toAcademyCourse(): AcademyCourse? {
+        if (!exists()) return null
+        return AcademyCourse(
+            id = getString("courseId") ?: id,
+            name = getString("name") ?: "",
+            description = getString("description") ?: "",
+            durationMonths = (getLong("durationMonths") ?: 12L).toInt(),
+            courseFee = getDouble("courseFee") ?: 0.0,
+            assignedTeacherId = getString("assignedTeacherId") ?: "",
+            assignedTeacherName = getString("assignedTeacherName") ?: "",
+            isActive = getBoolean("isActive") ?: true,
+            createdAt = getEpochMillis("createdAt")
+        )
+    }
+
+    fun buildCoursePayload(
+        c: AcademyCourse,
+        adminUid: String,
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
+    ): Map<String, Any> = mapOf(
+        "courseId" to sanitizeId(c.id),
+        "academyId" to sanitizeId(academyId),
+        "adminUid" to adminUid,
+        "name" to c.name.trim().take(120).ifBlank { "Quran Course" },
+        "description" to c.description.trim().take(500),
+        "durationMonths" to c.durationMonths.coerceIn(1, 120),
+        "courseFee" to c.courseFee.coerceIn(0.0, 500000.0),
+        "assignedTeacherId" to c.assignedTeacherId.trim().take(128),
+        "assignedTeacherName" to c.assignedTeacherName.trim().take(120),
+        "isActive" to c.isActive,
+        "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
+    fun DocumentSnapshot.toAcademyBranch(): AcademyBranch? {
+        if (!exists()) return null
+        return AcademyBranch(
+            id = getString("branchId") ?: id,
+            name = getString("name") ?: "Main Campus",
+            code = getString("code") ?: "MAIN",
+            address = getString("address") ?: "",
+            phone = getString("phone") ?: "",
+            inChargeName = getString("inChargeName") ?: "",
+            isMainBranch = getBoolean("isMainBranch") ?: false,
+            isActive = getBoolean("isActive") ?: true,
+            createdAt = getEpochMillis("createdAt")
+        )
+    }
+
+    fun buildBranchPayload(
+        b: AcademyBranch,
+        adminUid: String,
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
+    ): Map<String, Any> = mapOf(
+        "branchId" to sanitizeId(b.id),
+        "academyId" to sanitizeId(academyId),
+        "adminUid" to adminUid,
+        "name" to b.name.trim().take(120).ifBlank { "Main Campus" },
+        "code" to b.code.trim().take(30).ifBlank { "MAIN" },
+        "address" to b.address.trim().take(250),
+        "phone" to b.phone.trim().take(40),
+        "inChargeName" to b.inChargeName.trim().take(120),
+        "isMainBranch" to b.isMainBranch,
+        "isActive" to b.isActive,
+        "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
+    fun DocumentSnapshot.toScheduleItem(): ScheduleItem? {
+        if (!exists()) return null
+        return ScheduleItem(
+            id = getString("scheduleId") ?: id,
+            classId = getString("classId") ?: "",
+            className = getString("className") ?: "",
+            dayOfWeek = getString("dayOfWeek") ?: "Monday",
+            startTime = getString("startTime") ?: "07:30 AM",
+            endTime = getString("endTime") ?: "09:30 AM",
+            subjectOrHalaqah = getString("subjectOrHalaqah") ?: "Sabaq & Tajweed",
+            teacherName = getString("teacherName") ?: "",
+            teacherId = getString("teacherId") ?: "",
+            isRescheduled = getBoolean("isRescheduled") ?: false,
+            rescheduleNote = getString("rescheduleNote") ?: "",
+            updatedAt = getEpochMillis("updatedAt")
+        )
+    }
+
+    fun buildSchedulePayload(
+        s: ScheduleItem,
+        adminUid: String,
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
+    ): Map<String, Any> = mapOf(
+        "scheduleId" to sanitizeId(s.id),
+        "academyId" to sanitizeId(academyId),
+        "adminUid" to adminUid,
+        "classId" to sanitizeId(s.classId),
+        "className" to s.className.trim().take(120).ifBlank { "Halaqah" },
+        "dayOfWeek" to s.dayOfWeek.trim().take(30).let { if (it.length < 2) "Monday" else it },
+        "startTime" to s.startTime.trim().take(30).let { if (it.length < 2) "07:30 AM" else it },
+        "endTime" to s.endTime.trim().take(30).let { if (it.length < 2) "09:30 AM" else it },
+        "subjectOrHalaqah" to s.subjectOrHalaqah.trim().take(120).ifBlank { "Quran Halaqah" },
+        "teacherName" to s.teacherName.trim().take(120),
+        "teacherId" to s.teacherId.trim().take(128),
+        "isRescheduled" to s.isRescheduled,
+        "rescheduleNote" to s.rescheduleNote.trim().take(250),
+        "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
+    fun DocumentSnapshot.toTeacherAttendanceRecord(): TeacherAttendanceRecord? {
+        if (!exists()) return null
+        val status = runCatching {
+            AttendanceStatus.valueOf(getString("status") ?: "PRESENT")
+        }.getOrDefault(AttendanceStatus.PRESENT)
+        return TeacherAttendanceRecord(
+            id = getString("recordId") ?: id,
+            date = getString("date") ?: "",
+            teacherId = getString("teacherId") ?: "",
+            teacherName = getString("teacherName") ?: "",
+            status = status,
+            remarks = getString("remarks") ?: "",
+            markedByName = getString("markedByName") ?: "Administration",
+            timestamp = getEpochMillis("updatedAt")
+        )
+    }
+
+    fun buildTeacherAttendancePayload(
+        r: TeacherAttendanceRecord,
+        adminUid: String,
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
+    ): Map<String, Any> = mapOf(
+        "recordId" to sanitizeId(r.id),
+        "academyId" to sanitizeId(academyId),
+        "adminUid" to adminUid,
+        "date" to r.date.trim().take(25).let { if (it.length < 8) "2026-01-01" else it },
+        "teacherId" to sanitizeId(r.teacherId),
+        "teacherName" to r.teacherName.trim().take(120).ifBlank { "Teacher" },
+        "status" to r.status.name,
+        "remarks" to r.remarks.trim().take(250),
+        "markedByName" to r.markedByName.trim().take(120).ifBlank { "Administration" },
+        "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
+    fun DocumentSnapshot.toDigitalHomework(): DigitalHomework? {
+        if (!exists()) return null
+        return DigitalHomework(
+            id = getString("homeworkId") ?: id,
+            title = getString("title") ?: "",
+            description = getString("description") ?: "",
+            homeworkType = getString("homeworkType") ?: "Quran Sabaq / Tajweed",
+            classId = getString("classId") ?: "",
+            className = getString("className") ?: "",
+            teacherId = getString("teacherId") ?: "",
+            teacherName = getString("teacherName") ?: "",
+            dueDate = getString("dueDate") ?: "",
+            assignedDate = getString("assignedDate") ?: "",
+            status = getString("status") ?: "ASSIGNED",
+            parentSubmitted = getBoolean("parentSubmitted") ?: false,
+            parentSubmissionNote = getString("parentSubmissionNote") ?: "",
+            submittedByStudentId = getString("submittedByStudentId") ?: "",
+            submittedByStudentName = getString("submittedByStudentName") ?: "",
+            teacherFeedback = getString("teacherFeedback") ?: "",
+            createdAt = getEpochMillis("createdAt"),
+            updatedAt = getEpochMillis("updatedAt")
+        )
+    }
+
+    fun buildDigitalHomeworkPayload(
+        hw: DigitalHomework,
+        adminUid: String,
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
+    ): Map<String, Any> {
+        val safeStatus = hw.status.trim().uppercase(Locale.US).let {
+            if (it in listOf("ASSIGNED", "SUBMITTED", "GRADED")) it else "ASSIGNED"
+        }
+        return mapOf(
+            "homeworkId" to sanitizeId(hw.id),
+            "academyId" to sanitizeId(academyId),
+            "adminUid" to adminUid,
+            "title" to hw.title.trim().take(160).ifBlank { "Quran Homework" },
+            "description" to hw.description.trim().take(1000).ifBlank { "Complete assigned Sabaq and Tajweed practice." },
+            "homeworkType" to hw.homeworkType.trim().take(80).ifBlank { "Quran Sabaq / Tajweed" },
+            "classId" to sanitizeId(hw.classId),
+            "className" to hw.className.trim().take(120).ifBlank { "Halaqah" },
+            "teacherId" to hw.teacherId.trim().take(128),
+            "teacherName" to hw.teacherName.trim().take(120),
+            "dueDate" to hw.dueDate.trim().take(25).let { if (it.length < 8) "2026-01-01" else it },
+            "assignedDate" to hw.assignedDate.trim().take(25).let { if (it.length < 8) "2026-01-01" else it },
+            "status" to safeStatus,
+            "parentSubmitted" to hw.parentSubmitted,
+            "parentSubmissionNote" to hw.parentSubmissionNote.trim().take(500),
+            "submittedByStudentId" to hw.submittedByStudentId.trim().take(128),
+            "submittedByStudentName" to hw.submittedByStudentName.trim().take(120),
+            "teacherFeedback" to hw.teacherFeedback.trim().take(500),
+            "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toQuranRecitationSubmission(): QuranRecitationSubmission? {
+        if (!exists()) return null
+        return QuranRecitationSubmission(
+            id = getString("recitationId") ?: id,
+            studentId = getString("studentId") ?: "",
+            studentName = getString("studentName") ?: "",
+            admissionNumber = getString("admissionNumber") ?: "",
+            classId = getString("classId") ?: "",
+            className = getString("className") ?: "",
+            surahName = getString("surahName") ?: "Surah Al-Fatihah",
+            juzNumber = (getLong("juzNumber") ?: 1L).toInt(),
+            ayatRange = getString("ayatRange") ?: "1-10",
+            durationSeconds = (getLong("durationSeconds") ?: 0L).toInt(),
+            localAudioPath = getString("localAudioPath") ?: "",
+            notes = getString("notes") ?: "",
+            status = getString("status") ?: "SUBMITTED",
+            score = getDouble("score") ?: 0.0,
+            maxScore = getDouble("maxScore") ?: 10.0,
+            rating = getString("rating") ?: "GOOD",
+            teacherFeedback = getString("teacherFeedback") ?: "",
+            reviewedByName = getString("reviewedByName") ?: "",
+            submittedDate = getString("submittedDate") ?: "",
+            submittedAt = getLong("submittedAt") ?: getEpochMillis("createdAt"),
+            reviewedAt = getLong("reviewedAt") ?: 0L
+        )
+    }
+
+    fun buildRecitationPayload(
+        r: QuranRecitationSubmission,
+        adminUid: String,
+        existingCreatedAt: Timestamp? = null,
+        academyId: String = ACADEMY_ID
+    ): Map<String, Any> {
+        val safeStatus = r.status.trim().uppercase(Locale.US).let {
+            if (it in listOf("SUBMITTED", "REVIEWED")) it else "SUBMITTED"
+        }
+        val safeRating = r.rating.trim().uppercase(Locale.US).let {
+            if (it in listOf("EXCELLENT", "VERY_GOOD", "GOOD", "AVERAGE", "NEEDS_REVISION")) it else "GOOD"
+        }
+        return mapOf(
+            "recitationId" to sanitizeId(r.id),
+            "academyId" to sanitizeId(academyId),
+            "adminUid" to adminUid,
+            "studentId" to sanitizeId(r.studentId),
+            "studentName" to r.studentName.trim().take(120).ifBlank { "Student" },
+            "admissionNumber" to r.admissionNumber.trim().take(40).ifBlank { "HQA-0001" },
+            "classId" to sanitizeId(r.classId),
+            "className" to r.className.trim().take(120).ifBlank { "Halaqah" },
+            "surahName" to r.surahName.trim().take(100).ifBlank { "Surah Al-Fatihah" },
+            "juzNumber" to r.juzNumber.coerceIn(1, 30),
+            "ayatRange" to r.ayatRange.trim().take(60).ifBlank { "1-7" },
+            "durationSeconds" to r.durationSeconds.coerceIn(0, 3600),
+            "localAudioPath" to r.localAudioPath.trim().take(400),
+            "notes" to r.notes.trim().take(400),
+            "status" to safeStatus,
+            "score" to r.score.coerceIn(0.0, 100.0),
+            "maxScore" to r.maxScore.coerceIn(1.0, 100.0),
+            "rating" to safeRating,
+            "teacherFeedback" to r.teacherFeedback.trim().take(500),
+            "reviewedByName" to r.reviewedByName.trim().take(120),
+            "submittedDate" to r.submittedDate.trim().take(25).let { if (it.length < 8) "2026-01-01" else it },
+            "submittedAt" to r.submittedAt.coerceAtLeast(0L),
+            "reviewedAt" to r.reviewedAt.coerceAtLeast(0L),
+            "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toActivityLogRecord(): ActivityLogRecord? {
+        if (!exists()) return null
+        return ActivityLogRecord(
+            id = getString("logId") ?: id,
+            actorName = getString("actorName") ?: "Portal User",
+            actorRole = getString("actorRole") ?: "ADMIN",
+            actionType = getString("actionType") ?: "UPDATE",
+            targetEntity = getString("targetEntity") ?: "ACADEMY",
+            details = getString("details") ?: "",
+            timestamp = getEpochMillis("createdAt")
+        )
+    }
+
+    fun buildActivityLogPayload(
+        log: ActivityLogRecord,
+        adminUid: String,
+        actorUid: String,
+        academyId: String = ACADEMY_ID
+    ): Map<String, Any> {
+        val safeRole = log.actorRole.trim().uppercase(Locale.US).let {
+            if (it in listOf("ADMIN", "TEACHER", "PARENT")) it else "ADMIN"
+        }
+        return mapOf(
+            "logId" to sanitizeId(log.id),
+            "academyId" to sanitizeId(academyId),
+            "adminUid" to adminUid,
+            "actorUid" to actorUid.ifBlank { adminUid }.take(128),
+            "actorName" to log.actorName.trim().take(120).ifBlank { "Portal User" },
+            "actorRole" to safeRole,
+            "actionType" to log.actionType.trim().take(60).ifBlank { "UPDATE" },
+            "targetEntity" to log.targetEntity.trim().take(120).ifBlank { "ACADEMY" },
+            "details" to log.details.trim().take(500),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun DocumentSnapshot.toStudentPrayerCheckIn(): StudentPrayerCheckIn? {
+        if (!exists()) return null
+        val prayerKey = (getString("prayerKey") ?: "").trim().uppercase(Locale.US)
+        if (prayerKey !in listOf("FAJR", "DHUHR", "ASR", "MAGHRIB", "ISHA")) return null
+        return StudentPrayerCheckIn(
+            id = getString("checkInId") ?: id,
+            studentId = getString("studentId") ?: "",
+            studentName = getString("studentName") ?: "Student",
+            admissionNumber = getString("admissionNumber") ?: "",
+            classId = getString("classId") ?: "",
+            className = getString("className") ?: "",
+            date = getString("date") ?: "",
+            prayerKey = prayerKey,
+            status = getString("status") ?: "PRAYED",
+            markedByUid = getString("markedByUid") ?: "",
+            markedByName = getString("markedByName") ?: "",
+            timestamp = getLong("timestamp") ?: getEpochMillis("createdAt")
+        )
+    }
+
+    fun buildStudentPrayerCheckInPayload(
+        rec: StudentPrayerCheckIn,
+        adminUid: String,
+        academyId: String = ACADEMY_ID
+    ): Map<String, Any> {
+        val safePrayer = rec.prayerKey.trim().uppercase(Locale.US).let {
+            if (it in listOf("FAJR", "DHUHR", "ASR", "MAGHRIB", "ISHA")) it else "FAJR"
+        }
+        val cleanDate = rec.date.trim().take(20).let { if (it.length < 8) "2026-01-01" else it }
+        return mapOf(
+            "checkInId" to sanitizeId(rec.id),
+            "academyId" to sanitizeId(academyId),
+            "adminUid" to adminUid,
+            "studentId" to sanitizeId(rec.studentId),
+            "studentName" to rec.studentName.trim().take(120).ifBlank { "Student" },
+            "admissionNumber" to rec.admissionNumber.trim().take(40).ifBlank { "HQA-0001" },
+            "classId" to sanitizeId(rec.classId.ifBlank { "unassigned_class" }),
+            "className" to rec.className.trim().take(120).ifBlank { "Halaqah" },
+            "date" to cleanDate,
+            "prayerKey" to safePrayer,
+            "status" to "PRAYED",
+            "markedByUid" to rec.markedByUid.trim().take(128).ifBlank { adminUid },
+            "markedByName" to rec.markedByName.trim().take(120).ifBlank { "Parent" },
+            "timestamp" to rec.timestamp.coerceAtLeast(1L),
+            "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
     }
 }
+

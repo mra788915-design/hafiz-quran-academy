@@ -218,6 +218,14 @@ service cloud.firestore {
              (!('paymentInstructions' in data) || isValidBoundedStr(data.paymentInstructions, 0, 500)) &&
              (!('authorizedSignatory' in data) || isValidBoundedStr(data.authorizedSignatory, 0, 120)) &&
              (!('easyPaisaRaastQrPayload' in data) || isValidBoundedStr(data.easyPaisaRaastQrPayload, 0, 500)) &&
+             (!('logoFilePath' in data) || isOptStr(data.logoFilePath, 400)) &&
+             (!('academicSession' in data) || isOptStr(data.academicSession, 60)) &&
+             (!('challanDueDay' in data) || (data.challanDueDay is int && data.challanDueDay >= 1 && data.challanDueDay <= 28)) &&
+             (!('defaultAdmissionFee' in data) || (data.defaultAdmissionFee is number && data.defaultAdmissionFee >= 0 && data.defaultAdmissionFee <= 500000)) &&
+             (!('challanPrefix' in data) || isOptStr(data.challanPrefix, 20)) &&
+             (!('certificateHeaderNote' in data) || isOptStr(data.certificateHeaderNote, 200)) &&
+             (!('teacherSignatureLabel' in data) || isOptStr(data.teacherSignatureLabel, 100)) &&
+             (!('languageCode' in data) || data.languageCode in ['EN', 'UR', 'BI']) &&
              isValidIdList(data.classIds, 50) &&
              isValidIdList(data.teacherIds, 60) &&
              isValidIdList(data.studentIds, 300) &&
@@ -319,6 +327,12 @@ service cloud.firestore {
              (!('certificateNumber' in data) || isOptStr(data.certificateNumber, 60)) &&
              (!('finalGrade' in data) || isOptStr(data.finalGrade, 80)) &&
              (!('certificateRemarks' in data) || isOptStr(data.certificateRemarks, 350)) &&
+             (!('photoUri' in data) || isOptStr(data.photoUri, 500)) &&
+             (!('branchId' in data) || isOptStr(data.branchId, 128)) &&
+             (!('branchName' in data) || isOptStr(data.branchName, 120)) &&
+             (!('hifazStartDate' in data) || isOptStr(data.hifazStartDate, 30)) &&
+             (!('hifazCompletionDate' in data) || isOptStr(data.hifazCompletionDate, 30)) &&
+             (!('completedParasCsv' in data) || isOptStr(data.completedParasCsv, 250)) &&
              isIdList(data.recentAttendanceIds, 40) &&
              isIdList(data.recentProgressIds, 30) &&
              (!('recentNamazIds' in data) || isIdList(data.recentNamazIds, 30)) &&
@@ -368,6 +382,7 @@ service cloud.firestore {
              data.mistakesCount is int && data.mistakesCount >= 0 && data.mistakesCount <= 200 &&
              isValidBoundedStr(data.teacherRemarks, 0, 350) &&
              isValidBoundedStr(data.nextTarget, 0, 200) &&
+             (!('isLessonCompleted' in data) || data.isLessonCompleted is bool) &&
              isValidTimestampPair(data);
     }
 
@@ -446,6 +461,7 @@ service cloud.firestore {
              isReqStr(data.studentId, 128) &&
              isValidBoundedStr(data.admissionNumber, 1, 40) &&
              isValidBoundedStr(data.studentName, 1, 120) &&
+             (!('guardianName' in data) || isOptStr(data.guardianName, 120)) &&
              isReqStr(data.classId, 128) &&
              isValidBoundedStr(data.className, 1, 120) &&
              isValidBoundedStr(data.billingMonth, 1, 30) &&
@@ -453,6 +469,7 @@ service cloud.firestore {
              isValidBoundedStr(data.issueDate, 8, 25) &&
              isValidBoundedStr(data.dueDate, 8, 25) &&
              data.monthlyTuitionFee is number && data.monthlyTuitionFee >= 0 && data.monthlyTuitionFee <= 1000000 &&
+             (!('admissionFee' in data) || (data.admissionFee is number && data.admissionFee >= 0 && data.admissionFee <= 1000000)) &&
              data.additionalCharges is number && data.additionalCharges >= 0 && data.additionalCharges <= 1000000 &&
              data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1000000 &&
              data.fsAssistanceAmount is number && data.fsAssistanceAmount >= 0 && data.fsAssistanceAmount <= 1000000 &&
@@ -762,7 +779,7 @@ service cloud.firestore {
              isValidBoundedStr(data.date, 8, 25) &&
              isValidBoundedStr(data.title, 2, 150) &&
              isValidBoundedStr(data.reason, 2, 400) &&
-             data.holidayType in ['ACADEMY_BREAK', 'ISLAMIC_FESTIVAL', 'NATIONAL', 'SPECIAL'] &&
+             data.holidayType in ['ACADEMY_BREAK', 'ISLAMIC_FESTIVAL', 'NATIONAL', 'ACADEMY_FUNCTION', 'MEHFIL_EVENT', 'SPECIAL'] &&
              isOptStr(data.createdByName, 120) &&
              isValidTimestampPair(data);
     }
@@ -833,6 +850,144 @@ service cloud.firestore {
              isValidTimestampPair(data);
     }
 
+    function isValidCloudCourse(data) {
+      return isValidId(data.courseId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidBoundedStr(data.name, 1, 120) &&
+             isOptStr(data.description, 500) &&
+             data.durationMonths is int && data.durationMonths >= 1 && data.durationMonths <= 120 &&
+             data.courseFee is number && data.courseFee >= 0 && data.courseFee <= 500000 &&
+             isOptStr(data.assignedTeacherId, 128) &&
+             isOptStr(data.assignedTeacherName, 120) &&
+             data.isActive is bool &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidCloudBranch(data) {
+      return isValidId(data.branchId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidBoundedStr(data.name, 1, 120) &&
+             isValidBoundedStr(data.code, 1, 30) &&
+             isOptStr(data.address, 250) &&
+             isOptStr(data.phone, 40) &&
+             isOptStr(data.inChargeName, 120) &&
+             data.isMainBranch is bool &&
+             data.isActive is bool &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidCloudSchedule(data) {
+      return isValidId(data.scheduleId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidId(data.classId) &&
+             isValidBoundedStr(data.className, 1, 120) &&
+             isValidBoundedStr(data.dayOfWeek, 2, 30) &&
+             isValidBoundedStr(data.startTime, 2, 30) &&
+             isValidBoundedStr(data.endTime, 2, 30) &&
+             isValidBoundedStr(data.subjectOrHalaqah, 1, 120) &&
+             isOptStr(data.teacherName, 120) &&
+             isOptStr(data.teacherId, 128) &&
+             data.isRescheduled is bool &&
+             isOptStr(data.rescheduleNote, 250) &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidCloudTeacherAttendance(data) {
+      return isValidId(data.recordId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidBoundedStr(data.date, 8, 25) &&
+             isValidId(data.teacherId) &&
+             isValidBoundedStr(data.teacherName, 1, 120) &&
+             data.status in ['PRESENT', 'ABSENT', 'LATE', 'LEAVE'] &&
+             isOptStr(data.remarks, 250) &&
+             isValidBoundedStr(data.markedByName, 1, 120) &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidCloudDigitalHomework(data) {
+      return isValidId(data.homeworkId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidBoundedStr(data.title, 1, 160) &&
+             isValidBoundedStr(data.description, 1, 1000) &&
+             isValidBoundedStr(data.homeworkType, 1, 80) &&
+             isValidId(data.classId) &&
+             isValidBoundedStr(data.className, 1, 120) &&
+             isOptStr(data.teacherId, 128) &&
+             isOptStr(data.teacherName, 120) &&
+             isValidBoundedStr(data.dueDate, 8, 25) &&
+             isValidBoundedStr(data.assignedDate, 8, 25) &&
+             data.status in ['ASSIGNED', 'SUBMITTED', 'GRADED'] &&
+             data.parentSubmitted is bool &&
+             isOptStr(data.parentSubmissionNote, 500) &&
+             isOptStr(data.submittedByStudentId, 128) &&
+             isOptStr(data.submittedByStudentName, 120) &&
+             isOptStr(data.teacherFeedback, 500) &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidCloudRecitation(data) {
+      return isValidId(data.recitationId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidId(data.studentId) &&
+             isValidBoundedStr(data.studentName, 1, 120) &&
+             isValidBoundedStr(data.admissionNumber, 1, 40) &&
+             isValidId(data.classId) &&
+             isValidBoundedStr(data.className, 1, 120) &&
+             isValidBoundedStr(data.surahName, 1, 100) &&
+             data.juzNumber is int && data.juzNumber >= 1 && data.juzNumber <= 30 &&
+             isValidBoundedStr(data.ayatRange, 1, 60) &&
+             data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 3600 &&
+             isOptStr(data.localAudioPath, 400) &&
+             isOptStr(data.notes, 400) &&
+             data.status in ['SUBMITTED', 'REVIEWED'] &&
+             data.score is number && data.score >= 0 && data.score <= 100 &&
+             data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 100 &&
+             data.rating in ['EXCELLENT', 'VERY_GOOD', 'GOOD', 'AVERAGE', 'NEEDS_REVISION'] &&
+             isOptStr(data.teacherFeedback, 500) &&
+             isOptStr(data.reviewedByName, 120) &&
+             isValidBoundedStr(data.submittedDate, 8, 25) &&
+             data.submittedAt is int && data.submittedAt >= 0 &&
+             data.reviewedAt is int && data.reviewedAt >= 0 &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidCloudActivityLog(data) {
+      return isValidId(data.logId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isReqStr(data.actorUid, 128) &&
+             isValidBoundedStr(data.actorName, 1, 120) &&
+             data.actorRole in ['ADMIN', 'TEACHER', 'PARENT'] &&
+             isValidBoundedStr(data.actionType, 1, 60) &&
+             isValidBoundedStr(data.targetEntity, 1, 120) &&
+             isOptStr(data.details, 500) &&
+             isValidTimestampPair(data);
+    }
+
+    function isValidStudentPrayerCheckIn(data) {
+      return isValidId(data.checkInId) &&
+             isReqStr(data.academyId, 128) &&
+             isReqStr(data.adminUid, 128) &&
+             isValidId(data.studentId) &&
+             isValidBoundedStr(data.studentName, 1, 120) &&
+             isValidBoundedStr(data.admissionNumber, 1, 40) &&
+             isValidId(data.classId) &&
+             isValidBoundedStr(data.className, 1, 120) &&
+             isValidBoundedStr(data.date, 8, 20) &&
+             data.prayerKey in ['FAJR', 'DHUHR', 'ASR', 'MAGHRIB', 'ISHA'] &&
+             data.status == 'PRAYED' &&
+             isReqStr(data.markedByUid, 128) &&
+             isValidBoundedStr(data.markedByName, 1, 120) &&
+             data.timestamp is int && data.timestamp >= 1 &&
+             isValidTimestampPair(data);
+    }
+
     // --- Collection Rules ---
 
     // 1. User Sessions
@@ -869,7 +1024,7 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(academyId) &&
                        incoming().keys().hasAll(['academyId', 'adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['academyId', 'adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'tagline', 'phone', 'email', 'address', 'bankAccountTitle', 'bankName', 'bankAccountNumber', 'paymentInstructions', 'authorizedSignatory', 'easyPaisaRaastQrPayload', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'examIds', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['academyId', 'adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'tagline', 'phone', 'email', 'address', 'bankAccountTitle', 'bankName', 'bankAccountNumber', 'paymentInstructions', 'authorizedSignatory', 'easyPaisaRaastQrPayload', 'logoFilePath', 'academicSession', 'challanDueDay', 'defaultAdmissionFee', 'challanPrefix', 'certificateHeaderNote', 'teacherSignatureLabel', 'languageCode', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'examIds', 'createdAt', 'updatedAt']) &&
                        isValidAcademyDirectory(incoming()) &&
                        incoming().academyId == academyId &&
                        incoming().adminUid == request.auth.uid && (
@@ -881,7 +1036,7 @@ service cloud.firestore {
                        isValidId(academyId) &&
                        incoming().academyId == existing().academyId &&
                        incoming().createdAt == existing().createdAt && (
-                         (incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'tagline', 'phone', 'email', 'address', 'bankAccountTitle', 'bankName', 'bankAccountNumber', 'paymentInstructions', 'authorizedSignatory', 'easyPaisaRaastQrPayload', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'examIds', 'updatedAt']) &&
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'academyName', 'easyPaisaNumber', 'jazzCashNumber', 'onlineAccountTitle', 'easyPaisaIban', 'tagline', 'phone', 'email', 'address', 'bankAccountTitle', 'bankName', 'bankAccountNumber', 'paymentInstructions', 'authorizedSignatory', 'easyPaisaRaastQrPayload', 'logoFilePath', 'academicSession', 'challanDueDay', 'defaultAdmissionFee', 'challanPrefix', 'certificateHeaderNote', 'teacherSignatureLabel', 'languageCode', 'classIds', 'teacherIds', 'studentIds', 'announcementIds', 'examIds', 'updatedAt']) &&
                           (existing().adminUid == request.auth.uid || isAdminInAcademy(academyId))) ||
                          (incoming().diff(existing()).affectedKeys().hasOnly(['examIds', 'updatedAt']) &&
                           'examIds' in incoming() &&
@@ -909,6 +1064,54 @@ service cloud.firestore {
     }
 
     // 3. Zero-PII Auth Tickets
+    function isSelfTicketRotationCreate(data) {
+      let s = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      let oldT = get(/databases/$(database)/documents/auth_tickets/$(s.ticketHash)).data;
+      return hasUserSession() &&
+             s.academyId == data.academyId &&
+             s.role == data.role &&
+             s.teacherId == data.teacherId &&
+             s.assignedClassIds == data.assignedClassIds &&
+             s.linkedStudentIds == data.linkedStudentIds &&
+             exists(/databases/$(database)/documents/auth_tickets/$(s.ticketHash)) &&
+             oldT.isActive == true &&
+             oldT.accountId == data.accountId &&
+             oldT.academyId == data.academyId &&
+             oldT.adminUid == data.adminUid &&
+             oldT.role == data.role &&
+             oldT.teacherId == data.teacherId &&
+             oldT.assignedClassIds == data.assignedClassIds &&
+             oldT.linkedStudentIds == data.linkedStudentIds &&
+             data.isActive == true;
+    }
+
+    function isSelfTicketRotationDelete(ticketHash) {
+      let s = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      let curT = get(/databases/$(database)/documents/auth_tickets/$(s.ticketHash)).data;
+      return hasUserSession() &&
+             ticketHash != s.ticketHash &&
+             existing().academyId == s.academyId &&
+             existing().role == s.role &&
+             exists(/databases/$(database)/documents/auth_tickets/$(s.ticketHash)) &&
+             curT.accountId == existing().accountId &&
+             curT.academyId == existing().academyId;
+    }
+
+    function isSelfVaultPasswordRotation(accountId, inc, ext) {
+      let s = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      let newT = get(/databases/$(database)/documents/auth_tickets/$(inc.ticketHash)).data;
+      return hasUserSession() &&
+             s.academyId == ext.academyId &&
+             s.role == ext.role &&
+             ext.ticketHash == s.ticketHash &&
+             inc.ticketHash != ext.ticketHash &&
+             exists(/databases/$(database)/documents/auth_tickets/$(inc.ticketHash)) &&
+             newT.accountId == accountId &&
+             newT.academyId == ext.academyId &&
+             newT.role == ext.role &&
+             inc.diff(ext).affectedKeys().hasOnly(['password', 'ticketHash', 'updatedAt']);
+    }
+
     match /auth_tickets/{ticketHash} {
       allow get: if isSignedIn() && isValidTicketHash(ticketHash);
       allow list: if isSignedIn() && (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId));
@@ -919,7 +1122,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['ticketHash', 'accountId', 'academyId', 'adminUid', 'displayName', 'role', 'teacherId', 'assignedClassIds', 'linkedStudentIds', 'isActive', 'createdAt', 'updatedAt']) &&
                        isValidAuthTicket(incoming()) &&
                        incoming().ticketHash == ticketHash &&
-                       isAdminInAcademy(incoming().academyId);
+                       (isAdminInAcademy(incoming().academyId) || isSelfTicketRotationCreate(incoming()));
 
       allow update: if isSignedIn() &&
                        isValidTicketHash(ticketHash) &&
@@ -930,7 +1133,7 @@ service cloud.firestore {
                        isAdminInAcademy(existing().academyId) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'adminUid', 'displayName', 'role', 'teacherId', 'assignedClassIds', 'linkedStudentIds', 'isActive', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isValidTicketHash(ticketHash) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+      allow delete: if isSignedIn() && isValidTicketHash(ticketHash) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId) || isSelfTicketRotationDelete(ticketHash)));
     }
 
     // 4. Confidential Admin-Only Credential & PII Vault
@@ -951,9 +1154,11 @@ service cloud.firestore {
                        isValidAdminVaultAccount(incoming()) &&
                        incoming().accountId == existing().accountId &&
                        incoming().academyId == existing().academyId &&
-                       incoming().createdAt == existing().createdAt &&
-                       isAdminInAcademy(existing().academyId) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'name', 'username', 'password', 'email', 'phone', 'role', 'teacherId', 'assignedClassIds', 'linkedStudentIds', 'ticketHash', 'isActive', 'updatedAt']);
+                       incoming().createdAt == existing().createdAt && (
+                         (isAdminInAcademy(existing().academyId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'name', 'username', 'password', 'email', 'phone', 'role', 'teacherId', 'assignedClassIds', 'linkedStudentIds', 'ticketHash', 'isActive', 'updatedAt'])) ||
+                         isSelfVaultPasswordRotation(accountId, incoming(), existing())
+                       );
 
       allow delete: if isSignedIn() && isValidId(accountId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
     }
@@ -1025,7 +1230,7 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(studentId) &&
-                       incoming().keys().hasOnly(['studentId', 'academyId', 'adminUid', 'admissionNumber', 'fullName', 'guardianName', 'dateOfBirth', 'admissionDate', 'gender', 'contactNumber', 'alternateContact', 'address', 'classId', 'className', 'teacherId', 'teacherName', 'quranLevel', 'monthlyFee', 'feeCategory', 'isFsEligible', 'fsStatus', 'status', 'notes', 'completedCourse', 'completionDate', 'certificateNumber', 'finalGrade', 'certificateRemarks', 'recentAttendanceIds', 'recentProgressIds', 'recentNamazIds', 'recentQaidaIds', 'recentLeaveIds', 'recentChallanIds', 'recentPaymentIds', 'recentExamMarkIds', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['studentId', 'academyId', 'adminUid', 'admissionNumber', 'fullName', 'guardianName', 'dateOfBirth', 'admissionDate', 'gender', 'contactNumber', 'alternateContact', 'address', 'classId', 'className', 'teacherId', 'teacherName', 'quranLevel', 'monthlyFee', 'feeCategory', 'isFsEligible', 'fsStatus', 'status', 'notes', 'completedCourse', 'completionDate', 'certificateNumber', 'finalGrade', 'certificateRemarks', 'photoUri', 'branchId', 'branchName', 'hifazStartDate', 'hifazCompletionDate', 'completedParasCsv', 'recentAttendanceIds', 'recentProgressIds', 'recentNamazIds', 'recentQaidaIds', 'recentLeaveIds', 'recentChallanIds', 'recentPaymentIds', 'recentExamMarkIds', 'createdAt', 'updatedAt']) &&
                        isValidCloudStudent(incoming()) &&
                        incoming().studentId == studentId &&
                        isAdminInAcademy(incoming().academyId) &&
@@ -1044,16 +1249,19 @@ service cloud.firestore {
              inc.createdAt == ext.createdAt &&
              isValidTimestampPair(inc) && (
                ((ext.adminUid == request.auth.uid || isAdminInAcademy(ext.academyId)) &&
-                inc.keys().hasOnly(['studentId', 'academyId', 'adminUid', 'admissionNumber', 'fullName', 'guardianName', 'dateOfBirth', 'admissionDate', 'gender', 'contactNumber', 'alternateContact', 'address', 'classId', 'className', 'teacherId', 'teacherName', 'quranLevel', 'monthlyFee', 'feeCategory', 'isFsEligible', 'fsStatus', 'status', 'notes', 'completedCourse', 'completionDate', 'certificateNumber', 'finalGrade', 'certificateRemarks', 'recentAttendanceIds', 'recentProgressIds', 'recentNamazIds', 'recentQaidaIds', 'recentLeaveIds', 'recentChallanIds', 'recentPaymentIds', 'recentExamMarkIds', 'createdAt', 'updatedAt']) &&
+                inc.keys().hasOnly(['studentId', 'academyId', 'adminUid', 'admissionNumber', 'fullName', 'guardianName', 'dateOfBirth', 'admissionDate', 'gender', 'contactNumber', 'alternateContact', 'address', 'classId', 'className', 'teacherId', 'teacherName', 'quranLevel', 'monthlyFee', 'feeCategory', 'isFsEligible', 'fsStatus', 'status', 'notes', 'completedCourse', 'completionDate', 'certificateNumber', 'finalGrade', 'certificateRemarks', 'photoUri', 'branchId', 'branchName', 'hifazStartDate', 'hifazCompletionDate', 'completedParasCsv', 'recentAttendanceIds', 'recentProgressIds', 'recentNamazIds', 'recentQaidaIds', 'recentLeaveIds', 'recentChallanIds', 'recentPaymentIds', 'recentExamMarkIds', 'createdAt', 'updatedAt']) &&
                 isValidCloudStudent(inc)) ||
                (ext.status in ['ACTIVE', 'COMPLETED'] &&
                 isTeacherOfClass(ext.academyId, ext.classId) &&
-                inc.diff(ext).affectedKeys().hasOnly(['recentAttendanceIds', 'recentProgressIds', 'recentNamazIds', 'recentQaidaIds', 'recentExamMarkIds', 'updatedAt']) &&
+                inc.diff(ext).affectedKeys().hasOnly(['recentAttendanceIds', 'recentProgressIds', 'recentNamazIds', 'recentQaidaIds', 'recentExamMarkIds', 'hifazStartDate', 'hifazCompletionDate', 'completedParasCsv', 'updatedAt']) &&
                 isIdList(inc.recentAttendanceIds, 40) &&
                 isIdList(inc.recentProgressIds, 30) &&
                 (!('recentNamazIds' in inc) || isIdList(inc.recentNamazIds, 30)) &&
                 (!('recentQaidaIds' in inc) || isIdList(inc.recentQaidaIds, 30)) &&
-                (!('recentExamMarkIds' in inc) || isIdList(inc.recentExamMarkIds, 60))) ||
+                (!('recentExamMarkIds' in inc) || isIdList(inc.recentExamMarkIds, 60)) &&
+                (!('hifazStartDate' in inc) || isOptStr(inc.hifazStartDate, 30)) &&
+                (!('hifazCompletionDate' in inc) || isOptStr(inc.hifazCompletionDate, 30)) &&
+                (!('completedParasCsv' in inc) || isOptStr(inc.completedParasCsv, 250))) ||
                (ext.status in ['ACTIVE', 'COMPLETED'] &&
                 isParentOfStudent(ext.academyId, studentId) &&
                 inc.diff(ext).affectedKeys().hasOnly(['recentPaymentIds', 'recentLeaveIds', 'recentExamMarkIds', 'updatedAt']) &&
@@ -1121,7 +1329,7 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(progressId) &&
                        incoming().keys().hasAll(['progressId', 'academyId', 'adminUid', 'date', 'classId', 'studentId', 'studentName', 'admissionNumber', 'teacherId', 'teacherName', 'surahName', 'surahNumber', 'juzNumber', 'sabaqAyatStart', 'sabaqAyatEnd', 'sabaqRating', 'sabqiSummary', 'manzilSummary', 'mistakesCount', 'teacherRemarks', 'nextTarget', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['progressId', 'academyId', 'adminUid', 'date', 'classId', 'studentId', 'studentName', 'admissionNumber', 'teacherId', 'teacherName', 'surahName', 'surahNumber', 'juzNumber', 'sabaqAyatStart', 'sabaqAyatEnd', 'sabaqRating', 'sabqiSummary', 'manzilSummary', 'mistakesCount', 'teacherRemarks', 'nextTarget', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['progressId', 'academyId', 'adminUid', 'date', 'classId', 'studentId', 'studentName', 'admissionNumber', 'teacherId', 'teacherName', 'surahName', 'surahNumber', 'juzNumber', 'sabaqAyatStart', 'sabaqAyatEnd', 'sabaqRating', 'sabqiSummary', 'manzilSummary', 'mistakesCount', 'teacherRemarks', 'nextTarget', 'isLessonCompleted', 'createdAt', 'updatedAt']) &&
                        isValidCloudQuranProgress(incoming()) &&
                        incoming().progressId == progressId &&
                        (isAdminInAcademy(incoming().academyId) || isTeacherOfClass(incoming().academyId, incoming().classId)) &&
@@ -1135,7 +1343,7 @@ service cloud.firestore {
                        incoming().studentId == existing().studentId &&
                        incoming().createdAt == existing().createdAt &&
                        (isAdminInAcademy(existing().academyId) || isTeacherOfClass(existing().academyId, existing().classId)) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'date', 'classId', 'studentName', 'admissionNumber', 'teacherId', 'teacherName', 'surahName', 'surahNumber', 'juzNumber', 'sabaqAyatStart', 'sabaqAyatEnd', 'sabaqRating', 'sabqiSummary', 'manzilSummary', 'mistakesCount', 'teacherRemarks', 'nextTarget', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'date', 'classId', 'studentName', 'admissionNumber', 'teacherId', 'teacherName', 'surahName', 'surahNumber', 'juzNumber', 'sabaqAyatStart', 'sabaqAyatEnd', 'sabaqRating', 'sabqiSummary', 'manzilSummary', 'mistakesCount', 'teacherRemarks', 'nextTarget', 'isLessonCompleted', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(progressId) && (
         resource == null
@@ -1159,7 +1367,7 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(challanId) &&
-                       incoming().keys().hasOnly(['challanId', 'academyId', 'adminUid', 'challanNumber', 'studentId', 'admissionNumber', 'studentName', 'classId', 'className', 'billingMonth', 'billingYear', 'issueDate', 'dueDate', 'monthlyTuitionFee', 'additionalCharges', 'discountAmount', 'fsAssistanceAmount', 'previousBalance', 'totalPayable', 'amountPaid', 'remainingBalance', 'status', 'paymentDate', 'paymentMethod', 'transactionRef', 'remarks', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['challanId', 'academyId', 'adminUid', 'challanNumber', 'studentId', 'admissionNumber', 'studentName', 'guardianName', 'classId', 'className', 'billingMonth', 'billingYear', 'issueDate', 'dueDate', 'monthlyTuitionFee', 'admissionFee', 'additionalCharges', 'discountAmount', 'fsAssistanceAmount', 'previousBalance', 'totalPayable', 'amountPaid', 'remainingBalance', 'status', 'paymentDate', 'paymentMethod', 'transactionRef', 'remarks', 'createdAt', 'updatedAt']) &&
                        isValidCloudFeeChallan(incoming()) &&
                        incoming().challanId == challanId &&
                        isAdminInAcademy(incoming().academyId) &&
@@ -1179,7 +1387,7 @@ service cloud.firestore {
              inc.createdAt == ext.createdAt &&
              isValidTimestampPair(inc) && (
                ((ext.adminUid == request.auth.uid || isAdminInAcademy(ext.academyId)) &&
-                inc.keys().hasOnly(['challanId', 'academyId', 'adminUid', 'challanNumber', 'studentId', 'admissionNumber', 'studentName', 'classId', 'className', 'billingMonth', 'billingYear', 'issueDate', 'dueDate', 'monthlyTuitionFee', 'additionalCharges', 'discountAmount', 'fsAssistanceAmount', 'previousBalance', 'totalPayable', 'amountPaid', 'remainingBalance', 'status', 'paymentDate', 'paymentMethod', 'transactionRef', 'remarks', 'createdAt', 'updatedAt']) &&
+                inc.keys().hasOnly(['challanId', 'academyId', 'adminUid', 'challanNumber', 'studentId', 'admissionNumber', 'studentName', 'guardianName', 'classId', 'className', 'billingMonth', 'billingYear', 'issueDate', 'dueDate', 'monthlyTuitionFee', 'admissionFee', 'additionalCharges', 'discountAmount', 'fsAssistanceAmount', 'previousBalance', 'totalPayable', 'amountPaid', 'remainingBalance', 'status', 'paymentDate', 'paymentMethod', 'transactionRef', 'remarks', 'createdAt', 'updatedAt']) &&
                 isValidCloudFeeChallan(inc)) ||
                (ext.status != 'PAID' &&
                 ext.status != 'CANCELLED' &&
@@ -1963,6 +2171,327 @@ service cloud.firestore {
         resource == null
           ? isCallerAdmin()
           : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId))
+      );
+    }
+
+    // 24. Academy Courses (Admin full CRUD; Enrolled Teachers & Parents read-only)
+    match /courses/{courseId} {
+      allow get: if isSignedIn() && isValidId(courseId) && (
+        resource == null
+          ? isCallerEnrolled()
+          : (existing().adminUid == request.auth.uid || isEnrolledInAcademy(existing().academyId))
+      );
+      allow list: if isSignedIn() && (
+        existing().adminUid == request.auth.uid ||
+        isEnrolledInAcademy(existing().academyId)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(courseId) &&
+                       incoming().keys().hasAll(['courseId', 'academyId', 'adminUid', 'name', 'description', 'durationMonths', 'courseFee', 'assignedTeacherId', 'assignedTeacherName', 'isActive', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['courseId', 'academyId', 'adminUid', 'name', 'description', 'durationMonths', 'courseFee', 'assignedTeacherId', 'assignedTeacherName', 'isActive', 'createdAt', 'updatedAt']) &&
+                       isValidCloudCourse(incoming()) &&
+                       incoming().courseId == courseId &&
+                       isAdminInAcademy(incoming().academyId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(courseId) &&
+                       isValidCloudCourse(incoming()) &&
+                       incoming().courseId == existing().courseId &&
+                       incoming().academyId == existing().academyId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isAdminInAcademy(existing().academyId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'name', 'description', 'durationMonths', 'courseFee', 'assignedTeacherId', 'assignedTeacherName', 'isActive', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(courseId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+    }
+
+    // 25. Academy Branches (Admin full CRUD; Enrolled Teachers & Parents read-only)
+    match /branches/{branchId} {
+      allow get: if isSignedIn() && isValidId(branchId) && (
+        resource == null
+          ? isCallerEnrolled()
+          : (existing().adminUid == request.auth.uid || isEnrolledInAcademy(existing().academyId))
+      );
+      allow list: if isSignedIn() && (
+        existing().adminUid == request.auth.uid ||
+        isEnrolledInAcademy(existing().academyId)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(branchId) &&
+                       incoming().keys().hasAll(['branchId', 'academyId', 'adminUid', 'name', 'code', 'address', 'phone', 'inChargeName', 'isMainBranch', 'isActive', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['branchId', 'academyId', 'adminUid', 'name', 'code', 'address', 'phone', 'inChargeName', 'isMainBranch', 'isActive', 'createdAt', 'updatedAt']) &&
+                       isValidCloudBranch(incoming()) &&
+                       incoming().branchId == branchId &&
+                       isAdminInAcademy(incoming().academyId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(branchId) &&
+                       isValidCloudBranch(incoming()) &&
+                       incoming().branchId == existing().branchId &&
+                       incoming().academyId == existing().academyId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isAdminInAcademy(existing().academyId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'name', 'code', 'address', 'phone', 'inChargeName', 'isMainBranch', 'isActive', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(branchId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+    }
+
+    // 26. Class Schedules / Timetable (Admin full CRUD; Assigned Teacher can reschedule own class; Enrolled Parents read-only)
+    match /schedules/{scheduleId} {
+      allow get: if isSignedIn() && isValidId(scheduleId) && (
+        resource == null
+          ? isCallerEnrolled()
+          : (existing().adminUid == request.auth.uid || isEnrolledInAcademy(existing().academyId))
+      );
+      allow list: if isSignedIn() && (
+        existing().adminUid == request.auth.uid ||
+        isEnrolledInAcademy(existing().academyId)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(scheduleId) &&
+                       incoming().keys().hasAll(['scheduleId', 'academyId', 'adminUid', 'classId', 'className', 'dayOfWeek', 'startTime', 'endTime', 'subjectOrHalaqah', 'teacherName', 'teacherId', 'isRescheduled', 'rescheduleNote', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['scheduleId', 'academyId', 'adminUid', 'classId', 'className', 'dayOfWeek', 'startTime', 'endTime', 'subjectOrHalaqah', 'teacherName', 'teacherId', 'isRescheduled', 'rescheduleNote', 'createdAt', 'updatedAt']) &&
+                       isValidCloudSchedule(incoming()) &&
+                       incoming().scheduleId == scheduleId && (
+                         isAdminInAcademy(incoming().academyId) ||
+                         (isTeacherOfClass(incoming().academyId, incoming().classId) &&
+                          exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                          incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid)
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidId(scheduleId) &&
+                       isValidCloudSchedule(incoming()) &&
+                       incoming().scheduleId == existing().scheduleId &&
+                       incoming().academyId == existing().academyId &&
+                       incoming().createdAt == existing().createdAt && (
+                         (isAdminInAcademy(existing().academyId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'classId', 'className', 'dayOfWeek', 'startTime', 'endTime', 'subjectOrHalaqah', 'teacherName', 'teacherId', 'isRescheduled', 'rescheduleNote', 'updatedAt'])) ||
+                         (isTeacherOfClass(existing().academyId, existing().classId) &&
+                          incoming().classId == existing().classId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['dayOfWeek', 'startTime', 'endTime', 'subjectOrHalaqah', 'isRescheduled', 'rescheduleNote', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(scheduleId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+    }
+
+    // 27. Teacher Attendance (Admin full CRUD; Teacher can read own attendance records)
+    match /teacher_attendance/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && (
+        resource == null
+          ? (isCallerAdmin() || isCallerTeacher())
+          : (existing().adminUid == request.auth.uid ||
+             isAdminInAcademy(existing().academyId) ||
+             isTeacherWithId(existing().academyId, existing().teacherId))
+      );
+      allow list: if isSignedIn() && (
+        existing().adminUid == request.auth.uid ||
+        isAdminInAcademy(existing().academyId) ||
+        isCallerTeacherWithId(existing().teacherId)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(recordId) &&
+                       incoming().keys().hasAll(['recordId', 'academyId', 'adminUid', 'date', 'teacherId', 'teacherName', 'status', 'remarks', 'markedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['recordId', 'academyId', 'adminUid', 'date', 'teacherId', 'teacherName', 'status', 'remarks', 'markedByName', 'createdAt', 'updatedAt']) &&
+                       isValidCloudTeacherAttendance(incoming()) &&
+                       incoming().recordId == recordId &&
+                       isAdminInAcademy(incoming().academyId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(recordId) &&
+                       isValidCloudTeacherAttendance(incoming()) &&
+                       incoming().recordId == existing().recordId &&
+                       incoming().academyId == existing().academyId &&
+                       incoming().teacherId == existing().teacherId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isAdminInAcademy(existing().academyId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'date', 'teacherName', 'status', 'remarks', 'markedByName', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(recordId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+    }
+
+    // 28. Digital Homework (Admin & Assigned Teacher manage; Linked Class Parent reads & marks submitted)
+    match /digital_homework/{homeworkId} {
+      allow get: if isSignedIn() && isValidId(homeworkId) && (
+        resource == null
+          ? isCallerEnrolled()
+          : (existing().adminUid == request.auth.uid ||
+             isAdminInAcademy(existing().academyId) ||
+             isTeacherOfClass(existing().academyId, existing().classId) ||
+             isParentOfClass(existing().academyId, existing().classId))
+      );
+      allow list: if isSignedIn() && (
+        existing().adminUid == request.auth.uid ||
+        isAdminInAcademy(existing().academyId) ||
+        (hasUserSession() && (canTeacherListOnlineClass() || canParentListOnlineClass()))
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(homeworkId) &&
+                       incoming().keys().hasAll(['homeworkId', 'academyId', 'adminUid', 'title', 'description', 'homeworkType', 'classId', 'className', 'teacherId', 'teacherName', 'dueDate', 'assignedDate', 'status', 'parentSubmitted', 'parentSubmissionNote', 'submittedByStudentId', 'submittedByStudentName', 'teacherFeedback', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['homeworkId', 'academyId', 'adminUid', 'title', 'description', 'homeworkType', 'classId', 'className', 'teacherId', 'teacherName', 'dueDate', 'assignedDate', 'status', 'parentSubmitted', 'parentSubmissionNote', 'submittedByStudentId', 'submittedByStudentName', 'teacherFeedback', 'createdAt', 'updatedAt']) &&
+                       isValidCloudDigitalHomework(incoming()) &&
+                       incoming().homeworkId == homeworkId && (
+                         isAdminInAcademy(incoming().academyId) ||
+                         (isTeacherOfClass(incoming().academyId, incoming().classId) &&
+                          exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                          incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid)
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidId(homeworkId) &&
+                       isValidCloudDigitalHomework(incoming()) &&
+                       incoming().homeworkId == existing().homeworkId &&
+                       incoming().academyId == existing().academyId &&
+                       incoming().createdAt == existing().createdAt && (
+                         (isAdminInAcademy(existing().academyId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'title', 'description', 'homeworkType', 'classId', 'className', 'teacherId', 'teacherName', 'dueDate', 'assignedDate', 'status', 'parentSubmitted', 'parentSubmissionNote', 'submittedByStudentId', 'submittedByStudentName', 'teacherFeedback', 'updatedAt'])) ||
+                         (isTeacherOfClass(existing().academyId, existing().classId) &&
+                          incoming().classId == existing().classId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'homeworkType', 'dueDate', 'status', 'teacherFeedback', 'updatedAt'])) ||
+                         (isParentOfClass(existing().academyId, existing().classId) &&
+                          incoming().status == 'SUBMITTED' &&
+                          incoming().parentSubmitted == true &&
+                          isParentOfStudent(existing().academyId, incoming().submittedByStudentId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'parentSubmitted', 'parentSubmissionNote', 'submittedByStudentId', 'submittedByStudentName', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(homeworkId) && (
+        resource == null
+          ? (isCallerAdmin() || isCallerTeacher())
+          : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId) || isTeacherOfClass(existing().academyId, existing().classId))
+      );
+    }
+
+    // 29. Quran Recitation Submissions (Parent submits; Teacher & Admin review/grade)
+    match /recitations/{recitationId} {
+      allow get: if isSignedIn() && isValidId(recitationId) && (
+        resource == null
+          ? isCallerEnrolled()
+          : (existing().adminUid == request.auth.uid ||
+             isAdminInAcademy(existing().academyId) ||
+             isTeacherOfClass(existing().academyId, existing().classId) ||
+             isParentOfStudent(existing().academyId, existing().studentId))
+      );
+      allow list: if isSignedIn() && (
+        existing().adminUid == request.auth.uid ||
+        isAdminInAcademy(existing().academyId) ||
+        (hasUserSession() && (canTeacherListOnlineClass() || (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'PARENT' && existing().studentId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.linkedStudentIds)))
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(recitationId) &&
+                       incoming().keys().hasAll(['recitationId', 'academyId', 'adminUid', 'studentId', 'studentName', 'admissionNumber', 'classId', 'className', 'surahName', 'juzNumber', 'ayatRange', 'durationSeconds', 'localAudioPath', 'notes', 'status', 'score', 'maxScore', 'rating', 'teacherFeedback', 'reviewedByName', 'submittedDate', 'submittedAt', 'reviewedAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['recitationId', 'academyId', 'adminUid', 'studentId', 'studentName', 'admissionNumber', 'classId', 'className', 'surahName', 'juzNumber', 'ayatRange', 'durationSeconds', 'localAudioPath', 'notes', 'status', 'score', 'maxScore', 'rating', 'teacherFeedback', 'reviewedByName', 'submittedDate', 'submittedAt', 'reviewedAt', 'createdAt', 'updatedAt']) &&
+                       isValidCloudRecitation(incoming()) &&
+                       incoming().recitationId == recitationId && (
+                         isAdminInAcademy(incoming().academyId) ||
+                         (isTeacherOfClass(incoming().academyId, incoming().classId) &&
+                          exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                          incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid) ||
+                         (isParentOfStudent(incoming().academyId, incoming().studentId) &&
+                          incoming().status == 'SUBMITTED' &&
+                          incoming().score == 0 &&
+                          incoming().teacherFeedback == '' &&
+                          incoming().reviewedByName == '' &&
+                          incoming().reviewedAt == 0 &&
+                          exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                          incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid)
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidId(recitationId) &&
+                       isValidCloudRecitation(incoming()) &&
+                       incoming().recitationId == existing().recitationId &&
+                       incoming().academyId == existing().academyId &&
+                       incoming().studentId == existing().studentId &&
+                       incoming().createdAt == existing().createdAt && (
+                         (isAdminInAcademy(existing().academyId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'surahName', 'juzNumber', 'ayatRange', 'durationSeconds', 'localAudioPath', 'notes', 'status', 'score', 'maxScore', 'rating', 'teacherFeedback', 'reviewedByName', 'reviewedAt', 'updatedAt'])) ||
+                         (isTeacherOfClass(existing().academyId, existing().classId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'score', 'maxScore', 'rating', 'teacherFeedback', 'reviewedByName', 'reviewedAt', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(recitationId) && (
+        resource == null
+          ? (isCallerAdmin() || isCallerTeacher())
+          : (existing().adminUid == request.auth.uid ||
+             isAdminInAcademy(existing().academyId) ||
+             isTeacherOfClass(existing().academyId, existing().classId) ||
+             (existing().status == 'SUBMITTED' && isParentOfStudent(existing().academyId, existing().studentId)))
+      );
+    }
+
+    // 30. Security & Audit Activity Logs (Admin read & cleanup; Enrolled users append own actor logs)
+    match /activity_logs/{logId} {
+      allow get, list: if isSignedIn() && (
+        existing().adminUid == request.auth.uid ||
+        isAdminInAcademy(existing().academyId)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(logId) &&
+                       incoming().keys().hasAll(['logId', 'academyId', 'adminUid', 'actorUid', 'actorName', 'actorRole', 'actionType', 'targetEntity', 'details', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['logId', 'academyId', 'adminUid', 'actorUid', 'actorName', 'actorRole', 'actionType', 'targetEntity', 'details', 'createdAt', 'updatedAt']) &&
+                       isValidCloudActivityLog(incoming()) &&
+                       incoming().logId == logId &&
+                       incoming().actorUid == request.auth.uid && (
+                         (isAdminInAcademy(incoming().academyId) && incoming().actorRole == 'ADMIN') ||
+                         (hasUserSession() &&
+                          isEnrolledInAcademy(incoming().academyId) &&
+                          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == incoming().actorRole &&
+                          exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                          incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid)
+                       );
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(logId) && (resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId)));
+    }
+
+    // 31. One-Time Daily Student 5-Namaz Check-Ins (Parent marks strictly once per prayer/day; immutable; Teacher/Admin report view)
+    match /student_prayer_checkins/{checkInId} {
+      allow get: if isSignedIn() && isValidId(checkInId) && (
+        resource == null
+          ? isCallerEnrolled()
+          : (existing().adminUid == request.auth.uid ||
+             isAdminInAcademy(existing().academyId) ||
+             isTeacherOfClass(existing().academyId, existing().classId) ||
+             isParentOfStudent(existing().academyId, existing().studentId))
+      );
+
+      allow list: if isSignedIn() && (
+        existing().adminUid == request.auth.uid ||
+        isAdminInAcademy(existing().academyId) ||
+        (hasUserSession() && (
+          canTeacherListOnlineClass() ||
+          (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'PARENT' &&
+           existing().studentId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.linkedStudentIds)
+        ))
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(checkInId) &&
+                       !exists(/databases/$(database)/documents/student_prayer_checkins/$(checkInId)) &&
+                       incoming().keys().hasAll(['checkInId', 'academyId', 'adminUid', 'studentId', 'studentName', 'admissionNumber', 'classId', 'className', 'date', 'prayerKey', 'status', 'markedByUid', 'markedByName', 'timestamp', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['checkInId', 'academyId', 'adminUid', 'studentId', 'studentName', 'admissionNumber', 'classId', 'className', 'date', 'prayerKey', 'status', 'markedByUid', 'markedByName', 'timestamp', 'createdAt', 'updatedAt']) &&
+                       isValidStudentPrayerCheckIn(incoming()) &&
+                       incoming().checkInId == checkInId &&
+                       incoming().markedByUid == request.auth.uid && (
+                         isAdminInAcademy(incoming().academyId) ||
+                         (isParentOfStudent(incoming().academyId, incoming().studentId) &&
+                          exists(/databases/$(database)/documents/academies/$(incoming().academyId)) &&
+                          incoming().adminUid == get(/databases/$(database)/documents/academies/$(incoming().academyId)).data.adminUid)
+                       );
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(checkInId) && (
+        resource == null ? isCallerAdmin() : (existing().adminUid == request.auth.uid || isAdminInAcademy(existing().academyId))
       );
     }
   }

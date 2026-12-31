@@ -40,6 +40,14 @@
         "paymentInstructions": { "type": "string" },
         "authorizedSignatory": { "type": "string" },
         "easyPaisaRaastQrPayload": { "type": "string" },
+        "logoFilePath": { "type": "string" },
+        "academicSession": { "type": "string" },
+        "challanDueDay": { "type": "integer" },
+        "defaultAdmissionFee": { "type": "number" },
+        "challanPrefix": { "type": "string" },
+        "certificateHeaderNote": { "type": "string" },
+        "teacherSignatureLabel": { "type": "string" },
+        "languageCode": { "type": "string", "enum": ["EN", "UR", "BI"] },
         "classIds": { "type": "array" },
         "teacherIds": { "type": "array" },
         "studentIds": { "type": "array" },
@@ -171,6 +179,12 @@
         "certificateNumber": { "type": "string" },
         "finalGrade": { "type": "string" },
         "certificateRemarks": { "type": "string" },
+        "photoUri": { "type": "string" },
+        "branchId": { "type": "string" },
+        "branchName": { "type": "string" },
+        "hifazStartDate": { "type": "string" },
+        "hifazCompletionDate": { "type": "string" },
+        "completedParasCsv": { "type": "string" },
         "recentAttendanceIds": { "type": "array" },
         "recentProgressIds": { "type": "array" },
         "recentNamazIds": { "type": "array" },
@@ -232,6 +246,7 @@
         "mistakesCount": { "type": "integer" },
         "teacherRemarks": { "type": "string" },
         "nextTarget": { "type": "string" },
+        "isLessonCompleted": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -334,6 +349,7 @@
         "studentId": { "type": "string" },
         "admissionNumber": { "type": "string" },
         "studentName": { "type": "string" },
+        "guardianName": { "type": "string" },
         "classId": { "type": "string" },
         "className": { "type": "string" },
         "billingMonth": { "type": "string" },
@@ -341,6 +357,7 @@
         "issueDate": { "type": "string" },
         "dueDate": { "type": "string" },
         "monthlyTuitionFee": { "type": "number" },
+        "admissionFee": { "type": "number" },
         "additionalCharges": { "type": "number" },
         "discountAmount": { "type": "number" },
         "fsAssistanceAmount": { "type": "number" },
@@ -648,7 +665,7 @@
         "date": { "type": "string" },
         "title": { "type": "string" },
         "reason": { "type": "string" },
-        "holidayType": { "type": "string", "enum": ["ACADEMY_BREAK", "ISLAMIC_FESTIVAL", "NATIONAL", "SPECIAL"] },
+        "holidayType": { "type": "string", "enum": ["ACADEMY_BREAK", "ISLAMIC_FESTIVAL", "NATIONAL", "ACADEMY_FUNCTION", "MEHFIL_EVENT", "SPECIAL"] },
         "createdByName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -682,6 +699,184 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["resultId", "academyId", "adminUid", "academyName", "rollNumber", "studentId", "studentName", "guardianName", "classId", "className", "quranLevel", "academicTerm", "totalObtained", "totalMax", "percentage", "overallGrade", "resultStatus", "subjectEntriesJson", "createdAt", "updatedAt"]
+    },
+    "CloudCourse": {
+      "title": "CloudCourse",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "durationMonths": { "type": "integer" },
+        "courseFee": { "type": "number" },
+        "assignedTeacherId": { "type": "string" },
+        "assignedTeacherName": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "academyId", "adminUid", "name", "description", "durationMonths", "courseFee", "assignedTeacherId", "assignedTeacherName", "isActive", "createdAt", "updatedAt"]
+    },
+    "CloudBranch": {
+      "title": "CloudBranch",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "name": { "type": "string" },
+        "code": { "type": "string" },
+        "address": { "type": "string" },
+        "phone": { "type": "string" },
+        "inChargeName": { "type": "string" },
+        "isMainBranch": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["branchId", "academyId", "adminUid", "name", "code", "address", "phone", "inChargeName", "isMainBranch", "isActive", "createdAt", "updatedAt"]
+    },
+    "CloudSchedule": {
+      "title": "CloudSchedule",
+      "type": "object",
+      "properties": {
+        "scheduleId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "dayOfWeek": { "type": "string" },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "subjectOrHalaqah": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "isRescheduled": { "type": "boolean" },
+        "rescheduleNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["scheduleId", "academyId", "adminUid", "classId", "className", "dayOfWeek", "startTime", "endTime", "subjectOrHalaqah", "teacherName", "teacherId", "isRescheduled", "rescheduleNote", "createdAt", "updatedAt"]
+    },
+    "CloudTeacherAttendance": {
+      "title": "CloudTeacherAttendance",
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "date": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "status": { "type": "string", "enum": ["PRESENT", "ABSENT", "LATE", "LEAVE"] },
+        "remarks": { "type": "string" },
+        "markedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recordId", "academyId", "adminUid", "date", "teacherId", "teacherName", "status", "remarks", "markedByName", "createdAt", "updatedAt"]
+    },
+    "CloudDigitalHomework": {
+      "title": "CloudDigitalHomework",
+      "type": "object",
+      "properties": {
+        "homeworkId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "homeworkType": { "type": "string" },
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "assignedDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["ASSIGNED", "SUBMITTED", "GRADED"] },
+        "parentSubmitted": { "type": "boolean" },
+        "parentSubmissionNote": { "type": "string" },
+        "submittedByStudentId": { "type": "string" },
+        "submittedByStudentName": { "type": "string" },
+        "teacherFeedback": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["homeworkId", "academyId", "adminUid", "title", "description", "homeworkType", "classId", "className", "teacherId", "teacherName", "dueDate", "assignedDate", "status", "parentSubmitted", "parentSubmissionNote", "submittedByStudentId", "submittedByStudentName", "teacherFeedback", "createdAt", "updatedAt"]
+    },
+    "CloudRecitation": {
+      "title": "CloudRecitation",
+      "type": "object",
+      "properties": {
+        "recitationId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "admissionNumber": { "type": "string" },
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "surahName": { "type": "string" },
+        "juzNumber": { "type": "integer" },
+        "ayatRange": { "type": "string" },
+        "durationSeconds": { "type": "integer" },
+        "localAudioPath": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["SUBMITTED", "REVIEWED"] },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "rating": { "type": "string", "enum": ["EXCELLENT", "VERY_GOOD", "GOOD", "AVERAGE", "NEEDS_REVISION"] },
+        "teacherFeedback": { "type": "string" },
+        "reviewedByName": { "type": "string" },
+        "submittedDate": { "type": "string" },
+        "submittedAt": { "type": "integer" },
+        "reviewedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recitationId", "academyId", "adminUid", "studentId", "studentName", "admissionNumber", "classId", "className", "surahName", "juzNumber", "ayatRange", "durationSeconds", "localAudioPath", "notes", "status", "score", "maxScore", "rating", "teacherFeedback", "reviewedByName", "submittedDate", "submittedAt", "reviewedAt", "createdAt", "updatedAt"]
+    },
+    "CloudActivityLog": {
+      "title": "CloudActivityLog",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["ADMIN", "TEACHER", "PARENT"] },
+        "actionType": { "type": "string" },
+        "targetEntity": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "academyId", "adminUid", "actorUid", "actorName", "actorRole", "actionType", "targetEntity", "details", "createdAt", "updatedAt"]
+    },
+    "CloudStudentPrayerCheckIn": {
+      "title": "CloudStudentPrayerCheckIn",
+      "type": "object",
+      "properties": {
+        "checkInId": { "type": "string" },
+        "academyId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "admissionNumber": { "type": "string" },
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "date": { "type": "string" },
+        "prayerKey": { "type": "string", "enum": ["FAJR", "DHUHR", "ASR", "MAGHRIB", "ISHA"] },
+        "status": { "type": "string", "enum": ["PRAYED"] },
+        "markedByUid": { "type": "string" },
+        "markedByName": { "type": "string" },
+        "timestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["checkInId", "academyId", "adminUid", "studentId", "studentName", "admissionNumber", "classId", "className", "date", "prayerKey", "status", "markedByUid", "markedByName", "timestamp", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -792,6 +987,38 @@
     "/board_results/{resultId}": {
       "schema": "CloudBoardResult",
       "description": "Online BISE-style Roll No. result sheet per student; direct get only."
+    },
+    "/courses/{courseId}": {
+      "schema": "CloudCourse",
+      "description": "Courses offered by an academy."
+    },
+    "/branches/{branchId}": {
+      "schema": "CloudBranch",
+      "description": "Multiple campuses / branches of an academy."
+    },
+    "/schedules/{scheduleId}": {
+      "schema": "CloudSchedule",
+      "description": "Daily and weekly class timetables and rescheduling records."
+    },
+    "/teacher_attendance/{recordId}": {
+      "schema": "CloudTeacherAttendance",
+      "description": "Daily teacher attendance logs."
+    },
+    "/digital_homework/{homeworkId}": {
+      "schema": "CloudDigitalHomework",
+      "description": "Digital homework assignments and parent submissions."
+    },
+    "/recitations/{recitationId}": {
+      "schema": "CloudRecitation",
+      "description": "Student Quran recitation audio submissions and teacher reviews."
+    },
+    "/activity_logs/{logId}": {
+      "schema": "CloudActivityLog",
+      "description": "Security and audit activity logs within an academy."
+    },
+    "/student_prayer_checkins/{checkInId}": {
+      "schema": "CloudStudentPrayerCheckIn",
+      "description": "Immutable one-time daily 5-prayer student check-ins submitted from Parent Portal."
     }
   }
 }

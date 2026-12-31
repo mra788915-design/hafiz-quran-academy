@@ -382,7 +382,9 @@ private fun MadniQaidaSection(
                                     text = selectedLesson.titleUrdu,
                                     style = MaterialTheme.typography.titleSmall.copy(
                                         fontFamily = JameelNooriNastaleeqFontFamily,
-                                        fontSize = 19.sp
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 20.sp,
+                                        lineHeight = 30.sp
                                     ),
                                     color = GoldChampagne
                                 )
@@ -527,7 +529,8 @@ private fun MadniQaidaSection(
                                         style = MaterialTheme.typography.headlineSmall.copy(
                                             fontFamily = QuranArabicFontFamily,
                                             fontSize = arabicFontSizeSp.sp,
-                                            fontWeight = FontWeight.Normal
+                                            fontWeight = FontWeight.Normal,
+                                            letterSpacing = 0.sp
                                         ),
                                         color = if (isHighlighted) Color.White else Color(0xFFFDE68A),
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
@@ -639,7 +642,9 @@ private fun NamazAndDuasSection(
                                     text = item.titleUrdu,
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontFamily = JameelNooriNastaleeqFontFamily,
-                                        fontSize = 18.sp
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 19.sp,
+                                        lineHeight = 29.sp
                                     ),
                                     color = PanelSubtle
                                 )

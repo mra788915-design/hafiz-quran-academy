@@ -197,7 +197,7 @@ fun ExamsManagementScreen(
                 if (filteredExams.isEmpty()) {
                     EmptyPlaceholderCard(
                         title = "No Exams Scheduled",
-                        subtitle = "Tap 'Create Exam' to schedule Tests, Mid-Term, or Final-Term exams. Teachers can then upload marks for their classes.",
+                        subtitle = "Tap 'Create Exam' to schedule Monthly Quizzes, Mid-Term, or Final-Term exams. Teachers can then upload marks for their classes.",
                         icon = Icons.Default.Assignment
                     )
                 } else {
@@ -259,7 +259,7 @@ fun ExamsManagementScreen(
                         if (cardTypeFilter == null) studentMarksAll
                         else studentMarksAll.filter { it.examType == cardTypeFilter }
                     }
-                    val filterLabel = cardTypeFilter?.displayLabel ?: "All Tests, Mid & Final Exams"
+                    val filterLabel = cardTypeFilter?.displayLabel ?: "All Quizzes, Mid & Final Exams"
 
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -916,7 +916,7 @@ fun CreateOrEditExamDialog(
             ) {
                 item {
                     Text(
-                        text = if (existingExam == null) "Schedule New Exam / Test" else "Edit Exam Details",
+                        text = if (existingExam == null) "Schedule New Exam / Quiz" else "Edit Exam Details",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                 }
@@ -925,7 +925,7 @@ fun CreateOrEditExamDialog(
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it; errorMsg = null },
-                        label = { Text("Exam Title (e.g., Monthly Tajweed Test 1) *") },
+                        label = { Text("Exam Title (e.g., Monthly Tajweed Quiz 1) *") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()

@@ -126,23 +126,42 @@ class ExampleRobolectricTest {
 
         val reader = QRCodeReader()
 
-        // 1. Render full 3-copy landscape A4 challan sheet (842 x 595) and scan QR directly off Copy #1
+        // 1. Render full 3-copy landscape A4 challan sheet (842 x 595) and verify page dimensions
         val sheetBitmap = ChallanPdfGenerator.renderThreeCopyChallanBitmap(challan, repository.settings, context)
         assertEquals(ChallanPdfGenerator.PAGE_WIDTH, sheetBitmap.width)
         assertEquals(ChallanPdfGenerator.PAGE_HEIGHT, sheetBitmap.height)
 
-        val cropX = 30
-        val cropY = 354
-        val cropSize = 116
-        val croppedPixels = IntArray(cropSize * cropSize)
-        sheetBitmap.getPixels(croppedPixels, 0, cropSize, cropX, cropY, cropSize, cropSize)
-        val printedQrDecoded = reader.decode(
-            BinaryBitmap(HybridBinarizer(RGBLuminanceSource(cropSize, cropSize, croppedPixels)))
-        ).text
+        // Decode both dense QRs off Copy #1 at 144 DPI vector render (scale = 2f)
+        val hiResBitmap = ChallanPdfGenerator.renderThreeCopyChallanBitmap(challan, repository.settings, context, scale = 2f)
+        val bankingCropBitmap = android.graphics.Bitmap.createBitmap(
+            hiResBitmap,
+            60,
+            708,
+            232,
+            232
+        )
+        val printedQrDecoded = QrCodeGenerator.decodeQrFromBitmap(bankingCropBitmap)
+        assertNotNull("Expected Banking Challan QR on Challan PDF to decode cleanly", printedQrDecoded)
+        // Since challan is Rs. 4700 (> 2000), Copy #1 must print the Page-1 Account-Only QR (no amount)
         assertEquals(QrCodeGenerator.OFFICIAL_EASYPAISA_RAAST_QR, printedQrDecoded)
+        val bankingQrInfo = QrCodeGenerator.parseChallanQrDetails(printedQrDecoded!!)
+        assertTrue(bankingQrInfo.isRaastPaymentQr)
+        assertEquals("PK23TMFB0000000095651623", bankingQrInfo.raastIban)
+
+        // Also render a Rs. 1500 challan (exact tier) and verify Copy #1 prints the Rs. 1500 registered EasyPaisa QR
+        val exact1500Challan = challan.copy(
+            monthlyTuitionFee = 1500.0,
+            additionalCharges = 0.0,
+            totalPayable = 1500.0,
+            remainingBalance = 1500.0
+        )
+        val bitmap1500 = ChallanPdfGenerator.renderThreeCopyChallanBitmap(exact1500Challan, repository.settings, context, scale = 2f)
+        val decoded1500 = QrCodeGenerator.decodeQrFromBitmap(
+            android.graphics.Bitmap.createBitmap(bitmap1500, 60, 708, 232, 232)
+        )
+        assertEquals(QrCodeGenerator.OFFICIAL_EASYPAISA_AMOUNT_QR_MAP.getValue(1500), decoded1500)
 
         // 2. Also scan the dedicated Student Name & Roll No. Verification QR on Copy #1 right column (144 DPI vector render)
-        val hiResBitmap = ChallanPdfGenerator.renderThreeCopyChallanBitmap(challan, repository.settings, context, scale = 2f)
         val studentCropX = 330
         val studentCropY = 860
         val studentCropSize = 166
@@ -539,6 +558,216 @@ class ExampleRobolectricTest {
         val offlineAuth = repository.authenticatePortalUser("salman.parent", "Custom@99", UserRole.PARENT)
         assertTrue(offlineAuth.isSuccess)
         assertEquals("Hafiz Salman", offlineAuth.getOrThrow().name)
+    }
+
+    @Test
+    fun `qr payload parser extracts student roll number and challan details cleanly`() {
+        val sampleQr = "ACADEMY:Hafiz Quran Academy|CHALLAN:HQA-202610-0101-789|STUDENT:Muhammad Bilal|FATHER:Farooq Ahmed|ROLLNO:HQA-26-0101|CLASS:Hifz 1|MONTH:October 2026|PAYABLE:PKR 4700|STATUS:UNPAID"
+        val parsed = QrCodeGenerator.parseChallanQrDetails(sampleQr)
+        assertTrue(parsed.isStudentChallanQr)
+        assertEquals("Muhammad Bilal", parsed.studentName)
+        assertEquals("HQA-26-0101", parsed.rollNumber)
+        assertEquals("HQA-202610-0101-789", parsed.challanNumber)
+        assertEquals("Farooq Ahmed", parsed.guardianName)
+        assertEquals("UNPAID", parsed.status)
+    }
+
+    @Test
+    fun `pdf generators create valid receipt id card and general report files`() {
+        val challan = FeeChallan(
+            challanNumber = "HQA-202611-0102-111",
+            studentId = "std_1",
+            admissionNumber = "HQA-26-0102",
+            studentName = "Usman Ali",
+            guardianName = "Tariq Mehmood",
+            classId = "cls_1",
+            className = "Nazra Halaqah",
+            billingMonth = "November",
+            billingYear = 2026,
+            issueDate = "2026-11-01",
+            dueDate = "2026-11-10",
+            monthlyTuitionFee = 3500.0,
+            admissionFee = 1000.0,
+            totalPayable = 4500.0,
+            amountPaid = 4500.0,
+            remainingBalance = 0.0,
+            status = com.example.data.models.ChallanStatus.PAID
+        )
+        val payment = com.example.data.models.FeePayment(
+            challanId = challan.id,
+            challanNumber = challan.challanNumber,
+            studentId = challan.studentId,
+            studentName = challan.studentName,
+            amount = 4500.0,
+            paymentDate = "2026-11-05",
+            paymentMethod = "EasyPaisa",
+            receiptNumber = "EP-998877"
+        )
+
+        val receiptPdf = ChallanPdfGenerator.generatePaymentReceiptPdf(context, payment, challan, repository.settings)
+        assertTrue(receiptPdf.exists() && receiptPdf.length() > 500)
+
+        val studentIdPdf = ChallanPdfGenerator.generateIdCardPdf(
+            context = context,
+            isTeacher = false,
+            fullName = "Usman Ali",
+            secondaryLabel = "S/o Tariq Mehmood",
+            idNumber = "HQA-26-0102",
+            classOrSubjects = "Nazra Halaqah",
+            phone = "03001234567",
+            branchName = "Main Campus",
+            issuedDate = "2026-11-05",
+            settings = repository.settings
+        )
+        assertTrue(studentIdPdf.exists() && studentIdPdf.length() > 500)
+
+        val teacherIdPdf = ChallanPdfGenerator.generateIdCardPdf(
+            context = context,
+            isTeacher = true,
+            fullName = "Qari Abdullah",
+            secondaryLabel = "Senior Ustadh",
+            idNumber = "TCH-001",
+            classOrSubjects = "Hifz & Tajweed",
+            phone = "03007654321",
+            branchName = "Main Campus",
+            issuedDate = "2026-11-05",
+            settings = repository.settings
+        )
+        assertTrue(teacherIdPdf.exists() && teacherIdPdf.length() > 500)
+
+        val reportPdf = ChallanPdfGenerator.generateGeneralReportPdf(
+            context = context,
+            title = "Monthly Fee Summary",
+            subtitle = "November 2026",
+            headers = listOf("Roll No", "Student", "Amount"),
+            rows = listOf(listOf("HQA-26-0102", "Usman Ali", "4500")),
+            settings = repository.settings
+        )
+        assertTrue(reportPdf.exists() && reportPdf.length() > 500)
+    }
+
+    @Test
+    fun `enterprise modules courses branches timetable teacher attendance hifaz homework csv backup and password change work end to end`() = runBlocking {
+        repository.seedInitialDataIfEmpty()
+        val teachers = database.teacherDao().getAllTeachers()
+        val classes = database.classDao().getAllClasses()
+        val students = database.studentDao().getAllStudents()
+        val teacher = teachers.first()
+        val cls = classes.first()
+        val student = students.first()
+
+        // Courses & Branches
+        val course = repository.saveCourse(
+            name = "Hifz-ul-Quran Intensive",
+            description = "Full 30 Para Memorization with Tajweed",
+            durationMonths = 36,
+            courseFee = 5000.0,
+            assignedTeacherId = teacher.id
+        ).getOrThrow()
+        assertEquals("Hifz-ul-Quran Intensive", course.name)
+
+        val branch = repository.saveBranch(
+            name = "Model Town Campus",
+            code = "MTC",
+            address = "Block B, Model Town",
+            phone = "03001112233",
+            inChargeName = teacher.fullName,
+            isMainBranch = false
+        ).getOrThrow()
+        assertEquals("MTC", branch.code)
+
+        // Timetable Schedule
+        val slot = repository.saveSchedule(
+            classId = cls.id,
+            dayOfWeek = "Monday",
+            startTime = "08:00 AM",
+            endTime = "09:30 AM",
+            subjectOrHalaqah = "Sabaq & Sabqi",
+            teacherId = teacher.id,
+            teacherName = teacher.fullName
+        ).getOrThrow()
+        assertEquals("Monday", slot.dayOfWeek)
+
+        // Teacher Attendance
+        val tAtt = repository.saveTeacherAttendance(
+            teacherId = teacher.id,
+            date = "2026-11-24",
+            status = com.example.data.models.AttendanceStatus.PRESENT,
+            remarks = "On time"
+        ).getOrThrow()
+        assertEquals(com.example.data.models.AttendanceStatus.PRESENT, tAtt.status)
+
+        // Hifaz 30-Para Progress
+        val updatedHifaz = repository.updateStudentHifaz(
+            studentId = student.id,
+            hifazStartDate = "2026-01-10",
+            hifazCompletionDate = "",
+            completedParasCsv = "30, 1, 2, 1, 35"
+        ).getOrThrow()
+        assertEquals("1,2,30", updatedHifaz.completedParasCsv)
+
+        // Digital Homework & Tilawat Submission
+        val hw = repository.saveDigitalHomework(
+            title = "Memorize Surah Al-Mulk Ayat 1-10",
+            description = "Practice with Makharij",
+            homeworkType = "Hifz Sabaq",
+            classId = cls.id,
+            dueDate = "2026-11-28"
+        ).getOrThrow()
+        val submittedHw = repository.submitHomeworkAsParent(hw.id, student.id, "Revised 5 times at home").getOrThrow()
+        assertTrue(submittedHw.parentSubmitted)
+        assertEquals("SUBMITTED", submittedHw.status)
+
+        val recitation = repository.submitRecitation(
+            studentId = student.id,
+            surahName = "Surah Al-Mulk",
+            juzNumber = 29,
+            ayatRange = "1-10",
+            durationSeconds = 42,
+            localAudioPath = "",
+            notes = "Clear voice"
+        ).getOrThrow()
+        val reviewedRec = repository.reviewRecitation(
+            recitationId = recitation.id,
+            score = 9.5,
+            maxScore = 10.0,
+            rating = "EXCELLENT",
+            teacherFeedback = "Beautiful Tajweed",
+            reviewedByName = teacher.fullName
+        ).getOrThrow()
+        assertEquals("REVIEWED", reviewedRec.status)
+        assertEquals(9.5, reviewedRec.score, 0.01)
+
+        // All 9 CSV Report Keys
+        val reportKeys = listOf(
+            "DAILY_ATTENDANCE",
+            "MONTHLY_ATTENDANCE",
+            "STUDENT_PROGRESS",
+            "TEACHER_PERFORMANCE",
+            "MONTHLY_FEE",
+            "PENDING_FEE",
+            "ADMISSION",
+            "COURSE_WISE",
+            "HIFAZ_COMPLETION"
+        )
+        reportKeys.forEach { key ->
+            val csv = repository.exportReportCsv(key)
+            assertTrue("CSV export for $key should have header line", csv.lines().firstOrNull()?.contains(",") == true)
+        }
+
+        // JSON Backup & Restore
+        val backupJson = repository.exportFullBackupJson()
+        assertTrue(backupJson.contains("Model Town Campus"))
+        assertTrue(backupJson.contains("Hifz-ul-Quran Intensive"))
+        val restoredCount = repository.restoreFromBackupJson(backupJson).getOrThrow()
+        assertTrue(restoredCount > 0)
+
+        // Self Change Password (wrong old fails, correct old rotates and authenticates)
+        val badPwd = repository.changeOwnPassword("admin", "WrongOldPwd", "NewAdmin@99", null)
+        assertTrue(badPwd.isFailure)
+        val goodPwd = repository.changeOwnPassword("admin", "Admin@123", "NewAdmin@99", null)
+        assertTrue(goodPwd.isSuccess)
+        assertTrue(repository.authenticatePortalUser("admin", "NewAdmin@99", UserRole.ADMIN).isSuccess)
     }
 }
 

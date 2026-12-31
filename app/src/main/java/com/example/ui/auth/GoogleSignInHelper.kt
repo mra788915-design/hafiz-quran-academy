@@ -11,6 +11,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -18,7 +19,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Mosque
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.filled.HowToReg
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -189,8 +198,10 @@ fun signOutGoogleAndFirebase(
 @Composable
 fun GoogleSignInGateScreen(
     onAuthSuccess: () -> Unit,
-    onOpenOfflineQuran: () -> Unit = {},
+    onOpenQrVerifier: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onOpenIslamicHome: (() -> Unit)? = null,
+    onOpenAdmissionForm: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -233,8 +244,8 @@ fun GoogleSignInGateScreen(
             .background(
                 androidx.compose.ui.graphics.Brush.verticalGradient(
                     colors = listOf(
-                        com.example.ui.theme.EmeraldDeep,
-                        com.example.ui.theme.EmeraldPrimary,
+                        com.example.ui.theme.DeepTealHeroStart,
+                        com.example.ui.theme.DeepTealHeroEnd,
                         MaterialTheme.colorScheme.background
                     )
                 )
@@ -249,14 +260,45 @@ fun GoogleSignInGateScreen(
             animateRotation = true
         )
 
-        // Top-right Settings / Dark & Light Theme button
-        Box(
+        // Top bar actions: optional Islamic Home back pill + Settings / Dark & Light Theme button
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            contentAlignment = Alignment.TopEnd
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            if (onOpenIslamicHome != null) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.White.copy(alpha = 0.18f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onOpenIslamicHome)
+                        .testTag("gate_back_to_home_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mosque,
+                            contentDescription = "Islamic Home",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Islamic Home",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.width(1.dp))
+            }
             IconButton(
                 onClick = onOpenSettings,
                 modifier = Modifier
@@ -303,7 +345,7 @@ fun GoogleSignInGateScreen(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = Color.White,
+                    color = Color(0xFF0D1F35),
                     shadowElevation = 10.dp,
                     border = androidx.compose.foundation.BorderStroke(
                         2.dp,
@@ -311,14 +353,14 @@ fun GoogleSignInGateScreen(
                     ),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                            contentDescription = "Hafiz Quran Academy Logo",
-                            tint = com.example.ui.theme.EmeraldPrimary,
-                            modifier = Modifier.size(44.dp)
-                        )
-                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.hafiz_academy_logo),
+                        contentDescription = "Hafiz Quran Academy Logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                    )
                 }
             }
 
@@ -480,34 +522,71 @@ fun GoogleSignInGateScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    OutlinedButton(
-                        onClick = onOpenOfflineQuran,
-                        shape = RoundedCornerShape(16.dp),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.3.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .testTag("quran_public_reader_btn")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                            contentDescription = "Offline Quran Reader",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "قرآنِ پاک تلاوت (بغیر لاگ ان / آف لائن)",
-                            fontFamily = com.example.ui.theme.JameelNooriNastaleeqFontFamily,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        OutlinedButton(
+                            onClick = { onOpenIslamicHome?.invoke() },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("gate_return_islamic_home_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Islamic Home Hub",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Islamic Home", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenQrVerifier,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("gate_public_qr_verifier_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = "Verify Fee Challan QR",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Verify Challan QR", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    if (onOpenAdmissionForm != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = onOpenAdmissionForm,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = com.example.ui.theme.AmberCounterGlow,
+                                contentColor = com.example.ui.theme.DeepTealHeroStart
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("gate_apply_online_admission_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.HowToReg,
+                                contentDescription = "Apply for Online Admission",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Apply for Online Admission",
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
             }

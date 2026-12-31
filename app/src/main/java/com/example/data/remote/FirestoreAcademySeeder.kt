@@ -369,7 +369,7 @@ object FirestoreAcademySeeder {
 
         val ex1 = AcademyExam(
             id = "exm_hifz1_test",
-            title = "Monthly Tajweed & Sabaq Test",
+            title = "Monthly Tajweed & Sabaq Quiz",
             examType = ExamType.TEST,
             subjectName = "Hifz Sabaq & Tajweed Rules",
             classId = c1.id,

@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -23,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.data.models.AcademyClass
+import com.example.data.models.AttendanceStatus
 import com.example.data.models.Teacher
 import com.example.data.models.UserAccount
 import com.example.data.models.UserRole
@@ -34,6 +36,7 @@ import com.example.ui.theme.adaptiveNeutralChipBg
 import com.example.ui.theme.adaptiveNeutralChipFg
 import com.example.ui.theme.adaptiveSuccessBg
 import com.example.ui.theme.adaptiveSuccessFg
+import com.example.util.ChallanPdfGenerator
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -42,10 +45,16 @@ fun TeachersScreen(
     viewModel: AcademyViewModel,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val teachers by viewModel.teachers.collectAsState(initial = emptyList())
     val classes by viewModel.classes.collectAsState(initial = emptyList())
     val accounts by viewModel.allUserAccounts.collectAsState(initial = emptyList())
+    val teacherAttendance by viewModel.teacherAttendance.collectAsState(initial = emptyList())
+    val progressLogs by viewModel.quranProgressList.collectAsState(initial = emptyList())
+    val settings by viewModel.academySettings.collectAsState()
 
+    var selectedSubTab by remember { mutableIntStateOf(0) }
+    val todayDate = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
     var showAddDialog by remember { mutableStateOf(false) }
     var editingTeacher by remember { mutableStateOf<Teacher?>(null) }
     var deletingTeacher by remember { mutableStateOf<Teacher?>(null) }
@@ -74,12 +83,29 @@ fun TeachersScreen(
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
             Text(
-                "Certified Huffaz, Quraa & Islamic scholars — Edit or Remove anytime",
+                "Certified Huffaz, Quraa & Islamic scholars — Directory, Attendance & IDs",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = selectedSubTab == 0,
+                    onClick = { selectedSubTab = 0 },
+                    label = { Text("Faculty (${teachers.size})") },
+                    modifier = Modifier.testTag("teachers_directory_tab")
+                )
+                FilterChip(
+                    selected = selectedSubTab == 1,
+                    onClick = { selectedSubTab = 1 },
+                    label = { Text("Teacher Attendance ($todayDate)") },
+                    modifier = Modifier.testTag("teachers_attendance_tab")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             if (teachers.isEmpty()) {
                 EmptyPlaceholderCard(
@@ -87,6 +113,59 @@ fun TeachersScreen(
                     subtitle = "Tap 'Add Teacher' to register academy instructors and assign Halaqahs.",
                     icon = Icons.Default.School
                 )
+            } else if (selectedSubTab == 1) {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 84.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(teachers, key = { it.id }) { teacher ->
+                        val todayRec = teacherAttendance.firstOrNull { it.teacherId == teacher.id && it.date == todayDate }
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(teacher.fullName, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                                        Text("Current: ${todayRec?.status?.name ?: "Not Marked"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    val presentCount = teacherAttendance.count { it.teacherId == teacher.id && it.status == AttendanceStatus.PRESENT }
+                                    Text("$presentCount Days Present", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(
+                                        AttendanceStatus.PRESENT,
+                                        AttendanceStatus.ABSENT,
+                                        AttendanceStatus.LATE,
+                                        AttendanceStatus.LEAVE
+                                    ).forEach { status ->
+                                        FilterChip(
+                                            selected = todayRec?.status == status,
+                                            onClick = {
+                                                viewModel.saveTeacherAttendance(
+                                                    teacherId = teacher.id,
+                                                    date = todayDate,
+                                                    status = status,
+                                                    remarks = todayRec?.remarks ?: ""
+                                                )
+                                            },
+                                            label = { Text(status.name, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             } else {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -164,11 +243,48 @@ fun TeachersScreen(
                                     )
                                 }
 
+                                val logsLogged = remember(progressLogs, teacher.id) {
+                                    progressLogs.count { it.teacherId == teacher.id }
+                                }
+                                val presentDays = remember(teacherAttendance, teacher.id) {
+                                    teacherAttendance.count { it.teacherId == teacher.id && it.status == AttendanceStatus.PRESENT }
+                                }
+                                Text(
+                                    text = "Performance: ${assignedIds.size} Classes • $logsLogged Quran Logs • $presentDays Present Days",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
                                 ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val pdf = ChallanPdfGenerator.generateIdCardPdf(
+                                                context = context,
+                                                isTeacher = true,
+                                                fullName = teacher.fullName,
+                                                secondaryLabel = teacher.notes.ifBlank { "Quran & Tajweed Ustadh" },
+                                                idNumber = "T-${teacher.id.take(6).uppercase(Locale.US)}",
+                                                classOrSubjects = assignedNames,
+                                                phone = teacher.contactNumber,
+                                                branchName = "Main Campus",
+                                                issuedDate = todayDate,
+                                                settings = settings
+                                            )
+                                            ChallanPdfGenerator.printOrOpenPdf(context, pdf)
+                                        },
+                                        modifier = Modifier
+                                            .height(36.dp)
+                                            .testTag("teacher_id_pdf_${teacher.id}"),
+                                        contentPadding = PaddingValues(horizontal = 10.dp)
+                                    ) {
+                                        Icon(Icons.Default.Badge, contentDescription = "ID Card PDF", modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("ID PDF", fontSize = 12.sp)
+                                    }
                                     OutlinedButton(
                                         onClick = { editingTeacher = teacher },
                                         modifier = Modifier

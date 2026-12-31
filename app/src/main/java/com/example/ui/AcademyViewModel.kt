@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -51,20 +52,26 @@ enum class AppPortalState {
     TEACHER_LOGIN,  // Dedicated Login for Teacher App Only
     TEACHER_APP,    // Strictly Isolated Teacher App
     PARENT_LOGIN,   // Dedicated Login for Parent App Only
-    PARENT_APP      // Strictly Isolated Parent App
+    PARENT_APP,     // Strictly Isolated Parent App
+    STUDENT_LOGIN,  // Dedicated Login for Student App Only
+    STUDENT_APP     // Strictly Isolated Student App
 }
 
 data class DashboardMetrics(
+    val totalStudentsCount: Int = 0,
     val activeStudentsCount: Int = 0,
+    val inactiveStudentsCount: Int = 0,
     val completedStudentsCount: Int = 0,
     val activeTeachersCount: Int = 0,
     val classesCount: Int = 0,
     val todayAttendancePresent: Int = 0,
+    val todayAbsentCount: Int = 0,
     val todayAttendanceTotal: Int = 0,
     val todayAttendancePercent: Double = 0.0,
     val totalFeesBilled: Double = 0.0,
     val totalFeesCollected: Double = 0.0,
     val totalFeesOutstanding: Double = 0.0,
+    val thisMonthIncome: Double = 0.0,
     val pendingFsCount: Int = 0,
     val unpaidChallansCount: Int = 0,
     val pendingLeavesCount: Int = 0
@@ -129,6 +136,14 @@ class AcademyViewModel(
     val onlineClasses: Flow<List<OnlineClassSession>> = repository.allOnlineClasses
     val holidays: Flow<List<AcademyHoliday>> = repository.allHolidays
     val aiQuizAttempts: Flow<List<AiQuizAttempt>> = repository.allAiQuizAttempts
+    val courses: Flow<List<AcademyCourse>> = repository.allCourses
+    val branches: Flow<List<AcademyBranch>> = repository.allBranches
+    val schedules: Flow<List<ScheduleItem>> = repository.allSchedules
+    val teacherAttendance: Flow<List<TeacherAttendanceRecord>> = repository.allTeacherAttendance
+    val digitalHomework: Flow<List<DigitalHomework>> = repository.allDigitalHomework
+    val recitations: Flow<List<QuranRecitationSubmission>> = repository.allRecitations
+    val activityLogs: Flow<List<ActivityLogRecord>> = repository.allActivityLogs
+    val studentPrayerCheckIns: Flow<List<StudentPrayerCheckIn>> = repository.allStudentPrayerCheckIns
 
     val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
     val pendingSyncCount: StateFlow<Int> = repository.pendingSyncCount
@@ -202,7 +217,7 @@ class AcademyViewModel(
                                 (n.targetTeacherId.isNotBlank() && !user.teacherId.isNullOrBlank() && n.targetTeacherId == user.teacherId) ||
                                 (n.targetClassId.isBlank() && n.targetTeacherId.isBlank() && n.targetStudentId.isBlank())
                         }
-                        UserRole.PARENT -> {
+                        UserRole.PARENT, UserRole.STUDENT -> {
                             (n.targetStudentId.isNotBlank() && n.targetStudentId in user.linkedStudentIds) ||
                                 (n.targetClassId.isBlank() && n.targetTeacherId.isBlank() && n.targetStudentId.isBlank())
                         }
@@ -226,8 +241,8 @@ class AcademyViewModel(
     val dashboardMetrics: StateFlow<DashboardMetrics> = combine(
         combine(students, teachers, classes) { s, t, c -> Triple(s, t, c) },
         combine(allAttendance, challans, fsRecords) { a, ch, f -> Triple(a, ch, f) },
-        leaveRequestsList
-    ) { group1, group2, leaves ->
+        combine(leaveRequestsList, payments) { lv, pay -> lv to pay }
+    ) { group1, group2, group3 ->
         val studList = group1.first
         val teachList = group1.second
         val classList = group1.third
@@ -235,33 +250,44 @@ class AcademyViewModel(
         val attList = group2.first
         val chList = group2.second
         val fsList = group2.third
+        val leaves = group3.first
+        val paymentList = group3.second
 
-        val activeStuds = studList.filter { it.status == StudentStatus.ACTIVE }
-        val completedStuds = studList.count { it.status == StudentStatus.COMPLETED }
+        val nonWithdrawnStuds = studList.filter { it.status != StudentStatus.WITHDRAWN }
+        val activeStuds = nonWithdrawnStuds.filter { it.status == StudentStatus.ACTIVE }
+        val inactiveStuds = nonWithdrawnStuds.count { it.status == StudentStatus.INACTIVE }
+        val completedStuds = nonWithdrawnStuds.count { it.status == StudentStatus.COMPLETED }
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val currentMonthPrefix = today.take(7)
         val todayAtt = attList.filter { it.date == today }
         val presentCount = todayAtt.count { it.status == AttendanceStatus.PRESENT }
+        val absentCount = todayAtt.count { it.status == AttendanceStatus.ABSENT }
         val totalAtt = todayAtt.size
         val attPercent = if (totalAtt > 0) (presentCount.toDouble() / totalAtt) * 100.0 else 100.0
 
         val totalBilled = chList.sumOf { it.totalPayable }
         val totalCollected = chList.sumOf { it.amountPaid }
         val totalOutstanding = chList.sumOf { it.remainingBalance }
+        val monthIncome = paymentList.filter { it.paymentDate.startsWith(currentMonthPrefix) }.sumOf { it.amount }
         val unpaidCount = chList.count { it.status == ChallanStatus.UNPAID || it.status == ChallanStatus.OVERDUE }
         val pendingFs = fsList.count { it.approvalStatus == ApprovalStatus.PENDING }
         val pendingLeaves = leaves.count { it.status == ApprovalStatus.PENDING }
 
         DashboardMetrics(
+            totalStudentsCount = nonWithdrawnStuds.size,
             activeStudentsCount = activeStuds.size,
+            inactiveStudentsCount = inactiveStuds,
             completedStudentsCount = completedStuds,
             activeTeachersCount = teachList.count { it.isActive },
             classesCount = classList.count { it.isActive },
             todayAttendancePresent = presentCount,
+            todayAbsentCount = absentCount,
             todayAttendanceTotal = totalAtt,
             todayAttendancePercent = attPercent,
             totalFeesBilled = totalBilled,
             totalFeesCollected = totalCollected,
             totalFeesOutstanding = totalOutstanding,
+            thisMonthIncome = monthIncome,
             pendingFsCount = pendingFs,
             unpaidChallansCount = unpaidCount,
             pendingLeavesCount = pendingLeaves
@@ -373,7 +399,7 @@ class AcademyViewModel(
                 Triple(userGroup, academicGroup, scheduleGroup)
             }.collectLatest { (userGroup, academicGroup, scheduleGroup) ->
                 val (user, _, studList) = userGroup
-                if (!user.isAuthenticated || user.role != UserRole.PARENT) return@collectLatest
+                if (!user.isAuthenticated || (user.role != UserRole.PARENT && user.role != UserRole.STUDENT)) return@collectLatest
 
                 val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
                 val todayCal = Calendar.getInstance()
@@ -540,12 +566,14 @@ class AcademyViewModel(
         UserRole.ADMIN -> AppPortalState.ADMIN_LOGIN
         UserRole.TEACHER -> AppPortalState.TEACHER_LOGIN
         UserRole.PARENT -> AppPortalState.PARENT_LOGIN
+        UserRole.STUDENT -> AppPortalState.STUDENT_LOGIN
     }
 
     private fun appStateForRole(role: UserRole): AppPortalState = when (role) {
         UserRole.ADMIN -> AppPortalState.ADMIN_APP
         UserRole.TEACHER -> AppPortalState.TEACHER_APP
         UserRole.PARENT -> AppPortalState.PARENT_APP
+        UserRole.STUDENT -> AppPortalState.STUDENT_APP
     }
 
     fun lockDeviceToPortal(role: UserRole?) {
@@ -573,6 +601,7 @@ class AcademyViewModel(
                 AppPortalState.ADMIN_LOGIN -> lockDeviceToPortal(UserRole.ADMIN)
                 AppPortalState.TEACHER_LOGIN -> lockDeviceToPortal(UserRole.TEACHER)
                 AppPortalState.PARENT_LOGIN -> lockDeviceToPortal(UserRole.PARENT)
+                AppPortalState.STUDENT_LOGIN -> lockDeviceToPortal(UserRole.STUDENT)
                 else -> {}
             }
         }
@@ -617,6 +646,11 @@ class AcademyViewModel(
         repository.activeCloudUid = firebaseUid
         repository.activePortalRole = profile.role
         repository.activeActorName = profile.displayName
+        if (profile.role == UserRole.ADMIN) {
+            runCatching {
+                repository.ensureDefaultBranchesAndCoursesIfEmpty(syncToCloud = startCloudSync && firebaseUid != "offline_local")
+            }
+        }
         saveCachedProfile(profile)
         _currentUser.value = UserSession(
             userId = profile.userId,
@@ -686,6 +720,7 @@ class AcademyViewModel(
                     },
                     onAcademySettingsUpdated = { newSettings ->
                         repository.updateSettingsLocal(newSettings)
+                        settingsManager.setLanguageMode(newSettings.languageCode)
                     }
                 )
             } catch (e: CancellationException) {
@@ -708,6 +743,11 @@ class AcademyViewModel(
         onResult: (Boolean, String?) -> Unit
     ) {
         val enforcedRole = AppEditionConfig.ACTIVE_EDITION.prelockedRole ?: _lockedPortalRole.value ?: requiredRole
+        if (enforcedRole == UserRole.ADMIN && !settingsManager.isAuthorizedAdminEmail(firebaseEmail)) {
+            val attempted = firebaseEmail?.takeIf { it.isNotBlank() } ?: "No Google account signed in"
+            onResult(false, "Access Denied: '$attempted' is not authorized by the Academy Owner to access the Admin Portal.")
+            return
+        }
         if (_currentUser.value.isAuthenticated && enforcedRole != null && _currentUser.value.role != enforcedRole) {
             onResult(false, "Another app session is active. Only one dedicated app login is allowed.")
             return
@@ -727,6 +767,11 @@ class AcademyViewModel(
                 requiredRole = enforcedRole
             )
             result.onSuccess { profile ->
+                if (profile.role == UserRole.ADMIN && !settingsManager.isAuthorizedAdminEmail(firebaseEmail)) {
+                    val attempted = firebaseEmail?.takeIf { it.isNotBlank() } ?: "No Google account signed in"
+                    onResult(false, "Access Denied: '$attempted' is not authorized by the Academy Owner to access the Admin Portal.")
+                    return@onSuccess
+                }
                 val cleanUser = usernameInput.trim()
                 prefs.edit().putString("active_username", cleanUser).apply()
                 activateCloudPortalSession(
@@ -739,6 +784,7 @@ class AcademyViewModel(
                     UserRole.ADMIN -> "HQA Admin App"
                     UserRole.TEACHER -> "HQA Teacher App"
                     UserRole.PARENT -> "HQA Parent App"
+                    UserRole.STUDENT -> "HQA Student App"
                 }
                 _snackbarMessage.emit("Live Connected to $appLabel: ${profile.displayName}")
                 onResult(true, null)
@@ -762,6 +808,45 @@ class AcademyViewModel(
             lockDeviceToRole = lockDeviceToRole,
             onResult = onResult
         )
+    }
+
+    fun authenticateAdminWithConnectedGoogle(
+        lockDeviceToRole: Boolean = false,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val enforcedRole = AppEditionConfig.ACTIVE_EDITION.prelockedRole ?: _lockedPortalRole.value
+        if (enforcedRole != null && enforcedRole != UserRole.ADMIN) {
+            onResult(false, "Google 1-Tap Admin Sync is only available in Admin Portal.")
+            return
+        }
+        if (!settingsManager.isAuthorizedAdminEmail(firebaseEmail)) {
+            val attempted = firebaseEmail?.takeIf { it.isNotBlank() } ?: "No Google account signed in"
+            onResult(false, "Access Denied: '$attempted' is not authorized by the Academy Owner to access the Admin Portal.")
+            return
+        }
+        viewModelScope.launch {
+            if (!networkMonitor.refreshNow()) {
+                onResult(false, "Internet connection is required to sync your Google Admin Firebase backend.")
+                return@launch
+            }
+            val result = cloudRepository.authenticateAdminWithGoogleAccount(
+                uid = firebaseUid,
+                email = firebaseEmail
+            )
+            result.onSuccess { res ->
+                prefs.edit().putString("active_username", res.username).apply()
+                activateCloudPortalSession(
+                    profile = res.profile,
+                    username = res.username,
+                    lockDevice = lockDeviceToRole
+                )
+                triggerManualSync(silentIfEmpty = true)
+                _snackbarMessage.emit("Google Firebase Backend Synced (${res.profile.academyId})")
+                onResult(true, null)
+            }.onFailure { err ->
+                onResult(false, err.localizedMessage ?: "Failed to sync Google Admin Firebase backend.")
+            }
+        }
     }
 
     fun logout() {
@@ -874,34 +959,72 @@ class AcademyViewModel(
     ) {
         val user = _currentUser.value
         viewModelScope.launch {
-            repository.submitAiQuizAndUploadMarks(
+            val safeTotal = totalQuestions.coerceAtLeast(1)
+            val safeCorrect = correctAnswers.coerceIn(0, safeTotal)
+            val res = repository.submitAiQuizAndUploadMarks(
                 studentId = studentId,
                 topic = topic,
                 difficulty = difficulty,
                 quizTitle = quizTitle,
-                totalQuestions = totalQuestions,
-                correctAnswers = correctAnswers,
+                totalQuestions = safeTotal,
+                correctAnswers = safeCorrect,
                 isGeneratedByAi = isGeneratedByAi,
                 submittedByRole = user.role,
                 submittedByName = user.name.ifBlank { user.role.name }
-            ).onSuccess { attempt ->
-                _lastSubmittedAiResult.value = attempt
-                val msg = if (attempt.examId != "none") {
-                    "MashaAllah! Marks (${attempt.obtainedMarks.toInt()}/${attempt.totalMarks.toInt()} • ${attempt.grade}) auto-uploaded to Portals!"
-                } else {
-                    "Practice Quiz Completed: $correctAnswers/$totalQuestions (${attempt.grade})"
+            )
+            val finalAttempt = res.getOrElse { err ->
+                Log.w("AcademyViewModel", "Quiz portal persistence warning: ${err.message}", err)
+                val pct = (safeCorrect * 100.0) / safeTotal
+                val grade = when {
+                    pct >= 90.0 -> "A+"
+                    pct >= 80.0 -> "A"
+                    pct >= 70.0 -> "B"
+                    pct >= 60.0 -> "C"
+                    pct >= 50.0 -> "D"
+                    else -> "Needs Practice"
                 }
-                _snackbarMessage.emit(msg)
-                onComplete(attempt)
-            }.onFailure { err ->
-                _snackbarMessage.emit("Failed to save quiz score: ${err.localizedMessage}")
+                AiQuizAttempt(
+                    id = "quiz_local_${System.currentTimeMillis()}",
+                    studentId = studentId?.ifBlank { "practice" } ?: "practice",
+                    studentName = "Practice Learner",
+                    admissionNumber = "PRACTICE",
+                    classId = "public",
+                    className = "Islamic Quiz",
+                    topic = topic.name,
+                    difficulty = difficulty.name,
+                    totalQuestions = safeTotal,
+                    correctAnswers = safeCorrect,
+                    obtainedMarks = (safeCorrect * 10).toDouble(),
+                    totalMarks = (safeTotal * 10).toDouble(),
+                    grade = grade,
+                    quizTitle = quizTitle,
+                    examId = "none",
+                    markId = "",
+                    submittedByRole = user.role.name,
+                    submittedByName = user.name.ifBlank { user.role.name },
+                    isGeneratedByAi = isGeneratedByAi,
+                    attemptedDate = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                )
             }
+            _lastSubmittedAiResult.value = finalAttempt
+            _aiQuizUiState.value = AiQuizUiState.Idle
+            val msg = if (finalAttempt.examId != "none") {
+                "MashaAllah! Marks (${finalAttempt.obtainedMarks.toInt()}/${finalAttempt.totalMarks.toInt()} • ${finalAttempt.grade}) uploaded to Portals!"
+            } else {
+                "کوئز مکمل: $safeCorrect/$safeTotal (${finalAttempt.grade})"
+            }
+            _snackbarMessage.emit(msg)
+            onComplete(finalAttempt)
         }
     }
 
     fun resetAiQuizState() {
         _aiQuizUiState.value = AiQuizUiState.Idle
         _lastSubmittedAiResult.value = null
+    }
+
+    fun markAcademySetupCompletedInSettings(completed: Boolean = true) {
+        settingsManager.markAcademySetupCompleted(completed)
     }
 
     fun saveAcademySettings(
@@ -916,7 +1039,9 @@ class AcademyViewModel(
         viewModelScope.launch {
             repository.saveAcademySettings(updated)
                 .onSuccess { saved ->
-                    _snackbarMessage.emit("Saved settings for ${saved.academyName} (${saved.easyPaisaNumber})")
+                    settingsManager.setLanguageMode(saved.languageCode)
+                    settingsManager.markAcademySetupCompleted(true)
+                    _snackbarMessage.emit("Saved settings for ${saved.academyName} (${saved.easyPaisaNumber}) — moved to Admin Settings")
                     onResult(true, null)
                 }
                 .onFailure { err ->
@@ -959,9 +1084,10 @@ class AcademyViewModel(
             val res = repository.lookupBoardResultByRollNo(cleanRoll, preferred, strictSingleAcademy = strictSingle)
             res.onSuccess { summary ->
                 if (summary != null) {
-                    if (user.isAuthenticated && user.role == UserRole.PARENT) {
+                    if (user.isAuthenticated && (user.role == UserRole.PARENT || user.role == UserRole.STUDENT)) {
                         settingsManager.claimRollNumber(summary.rollNumber)
-                        _snackbarMessage.emit("رزلٹ پیرنٹس پورٹل میں شامل ہو گیا ✓ (${summary.rollNumber})")
+                        val portalName = if (user.role == UserRole.STUDENT) "اسٹوڈنٹ پورٹل" else "پیرنٹس پورٹل"
+                        _snackbarMessage.emit("رزلٹ $portalName میں شامل ہو گیا ✓ (${summary.rollNumber})")
                     }
                     _boardResultLookupState.value = BoardResultLookupState.Found(summary)
                 } else {
@@ -1035,8 +1161,8 @@ class AcademyViewModel(
 
     fun sendTestMobileNotification() {
         val user = _currentUser.value
-        val testNotif = AcademyNotification(
-            id = "test_mobile_${System.currentTimeMillis()}",
+        val alertNotif = AcademyNotification(
+            id = "mobile_check_${System.currentTimeMillis()}",
             title = "Hafiz Quran Academy • Mobile Notification Active",
             message = "Assalamu Alaikum ${user.name}! Live mobile status-bar & lock-screen alerts are active on this device.",
             category = NotificationCategory.ANNOUNCEMENT,
@@ -1046,9 +1172,9 @@ class AcademyViewModel(
             actorUid = firebaseUid,
             createdAt = System.currentTimeMillis()
         )
-        AcademyNotificationHelper.showSystemNotification(appContext, testNotif)
+        AcademyNotificationHelper.showSystemNotification(appContext, alertNotif)
         viewModelScope.launch {
-            _snackbarMessage.emit("Test mobile notification sent to your phone status bar!")
+            _snackbarMessage.emit("Mobile notification sent to your phone status bar!")
         }
     }
 
@@ -1281,18 +1407,43 @@ class AcademyViewModel(
         notes: String,
         parentUsername: String = "",
         parentPassword: String = "",
-        onSuccess: () -> Unit
+        photoUri: String = "",
+        branchId: String = "",
+        branchName: String = "",
+        admissionFee: Double = 0.0,
+        collectAdmissionFeeNow: Boolean = false,
+        onSuccess: (Student) -> Unit
     ) {
         viewModelScope.launch {
             val result = repository.admitStudent(
-                fullName, guardianName, dateOfBirth, admissionDate, gender,
-                contactNumber, alternateContact, address, classId, className,
-                teacherId, teacherName, quranLevel, monthlyFee, feeCategory,
-                isFsEligible, notes, parentUsername, parentPassword
+                fullName = fullName,
+                guardianName = guardianName,
+                dateOfBirth = dateOfBirth,
+                admissionDate = admissionDate,
+                gender = gender,
+                contactNumber = contactNumber,
+                alternateContact = alternateContact,
+                address = address,
+                classId = classId,
+                className = className,
+                teacherId = teacherId,
+                teacherName = teacherName,
+                quranLevel = quranLevel,
+                monthlyFee = monthlyFee,
+                feeCategory = feeCategory,
+                isFsEligible = isFsEligible,
+                notes = notes,
+                parentUsername = parentUsername,
+                parentPassword = parentPassword,
+                photoUri = photoUri,
+                branchId = branchId,
+                branchName = branchName,
+                admissionFee = admissionFee,
+                collectAdmissionFeeNow = collectAdmissionFeeNow
             )
             result.onSuccess {
                 _snackbarMessage.emit("Student admitted & synced: ${it.fullName} (${it.admissionNumber})")
-                onSuccess()
+                onSuccess(it)
             }.onFailure {
                 _snackbarMessage.emit("Failed: ${it.localizedMessage}")
             }
@@ -1526,16 +1677,29 @@ class AcademyViewModel(
         mistakesCount: Int,
         teacherRemarks: String,
         nextTarget: String,
+        isLessonCompleted: Boolean = true,
         onSuccess: () -> Unit
     ) {
         viewModelScope.launch {
             val teacherId = _currentUser.value.teacherId ?: "Teacher"
             val teacherName = _currentUser.value.name
             val res = repository.recordQuranProgress(
-                studentId, teacherId, teacherName, date,
-                surahName, surahNumber, juzNumber, sabaqStart, sabaqEnd,
-                rating, sabqiSummary, manzilSummary, mistakesCount,
-                teacherRemarks, nextTarget
+                studentId = studentId,
+                teacherId = teacherId,
+                teacherName = teacherName,
+                date = date,
+                surahName = surahName,
+                surahNumber = surahNumber,
+                juzNumber = juzNumber,
+                sabaqStart = sabaqStart,
+                sabaqEnd = sabaqEnd,
+                rating = rating,
+                sabqiSummary = sabqiSummary,
+                manzilSummary = manzilSummary,
+                mistakesCount = mistakesCount,
+                teacherRemarks = teacherRemarks,
+                nextTarget = nextTarget,
+                isLessonCompleted = isLessonCompleted
             )
             res.onSuccess {
                 _snackbarMessage.emit("Quran progress synced live for ${it.studentName}")
@@ -1919,11 +2083,18 @@ class AcademyViewModel(
         dueDate: String,
         additionalCharges: Double = 0.0,
         manualDiscount: Double = 0.0,
+        admissionFee: Double = 0.0,
         onSuccess: () -> Unit
     ) {
         viewModelScope.launch {
             val res = repository.generateChallanForStudent(
-                studentId, billingMonth, billingYear, dueDate, additionalCharges, manualDiscount
+                studentId = studentId,
+                billingMonth = billingMonth,
+                billingYear = billingYear,
+                dueDate = dueDate,
+                additionalCharges = additionalCharges,
+                manualDiscount = manualDiscount,
+                admissionFee = admissionFee
             )
             res.onSuccess {
                 _snackbarMessage.emit("Challan #${it.challanNumber} generated & synced live")
@@ -2321,6 +2492,405 @@ class AcademyViewModel(
                 _snackbarMessage.emit("Marked $count Halaqah student(s) PRESENT from Live Room!")
             }.onFailure { err ->
                 _snackbarMessage.emit("Attendance update failed: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    // --- Section 5 & 19: Courses & Branches ---
+    fun saveCourse(
+        existingId: String? = null,
+        name: String,
+        description: String,
+        durationMonths: Int,
+        courseFee: Double,
+        assignedTeacherId: String = "",
+        isActive: Boolean = true,
+        onSuccess: (AcademyCourse) -> Unit = {}
+    ) {
+        if (!_currentUser.value.isAuthenticated || _currentUser.value.role != UserRole.ADMIN) {
+            viewModelScope.launch { _snackbarMessage.emit("Only Admin can manage courses.") }
+            return
+        }
+        viewModelScope.launch {
+            repository.saveCourse(existingId, name, description, durationMonths, courseFee, assignedTeacherId, isActive)
+                .onSuccess { course ->
+                    _snackbarMessage.emit("Course saved: ${course.name}")
+                    onSuccess(course)
+                }
+                .onFailure { _snackbarMessage.emit("Course error: ${it.localizedMessage}") }
+        }
+    }
+
+    fun deleteCourse(courseId: String) {
+        if (!_currentUser.value.isAuthenticated || _currentUser.value.role != UserRole.ADMIN) return
+        viewModelScope.launch {
+            repository.deleteCourse(courseId)
+                .onSuccess { _snackbarMessage.emit("Course deleted: $it") }
+                .onFailure { _snackbarMessage.emit("Error: ${it.localizedMessage}") }
+        }
+    }
+
+    fun saveBranch(
+        existingId: String? = null,
+        name: String,
+        code: String,
+        address: String,
+        phone: String,
+        inChargeName: String,
+        isMainBranch: Boolean,
+        isActive: Boolean = true,
+        onSuccess: (AcademyBranch) -> Unit = {}
+    ) {
+        if (!_currentUser.value.isAuthenticated || _currentUser.value.role != UserRole.ADMIN) {
+            viewModelScope.launch { _snackbarMessage.emit("Only Admin can manage branches.") }
+            return
+        }
+        viewModelScope.launch {
+            repository.saveBranch(existingId, name, code, address, phone, inChargeName, isMainBranch, isActive)
+                .onSuccess { branch ->
+                    _snackbarMessage.emit("Branch saved: ${branch.name}")
+                    onSuccess(branch)
+                }
+                .onFailure { _snackbarMessage.emit("Branch error: ${it.localizedMessage}") }
+        }
+    }
+
+    fun deleteBranch(branchId: String) {
+        if (!_currentUser.value.isAuthenticated || _currentUser.value.role != UserRole.ADMIN) return
+        viewModelScope.launch {
+            repository.deleteBranch(branchId)
+                .onSuccess { _snackbarMessage.emit("Branch deleted: $it") }
+                .onFailure { _snackbarMessage.emit("Error: ${it.localizedMessage}") }
+        }
+    }
+
+    // --- Section 14: Timetable & Rescheduling ---
+    fun saveSchedule(
+        existingId: String? = null,
+        classId: String,
+        dayOfWeek: String,
+        startTime: String,
+        endTime: String,
+        subjectOrHalaqah: String,
+        teacherId: String = "",
+        teacherName: String = "",
+        isRescheduled: Boolean = false,
+        rescheduleNote: String = "",
+        onSuccess: (ScheduleItem) -> Unit = {}
+    ) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || (user.role != UserRole.ADMIN && user.role != UserRole.TEACHER)) {
+            viewModelScope.launch { _snackbarMessage.emit("Only Admin or Teacher can manage timetable.") }
+            return
+        }
+        viewModelScope.launch {
+            repository.saveSchedule(
+                existingId = existingId,
+                classId = classId,
+                dayOfWeek = dayOfWeek,
+                startTime = startTime,
+                endTime = endTime,
+                subjectOrHalaqah = subjectOrHalaqah,
+                teacherId = teacherId,
+                teacherName = teacherName,
+                isRescheduled = isRescheduled,
+                rescheduleNote = rescheduleNote
+            ).onSuccess { item ->
+                _snackbarMessage.emit(if (isRescheduled) "Class rescheduled & Parents notified" else "Timetable slot saved")
+                onSuccess(item)
+            }.onFailure { _snackbarMessage.emit("Timetable error: ${it.localizedMessage}") }
+        }
+    }
+
+    fun deleteSchedule(scheduleId: String) {
+        if (!_currentUser.value.isAuthenticated || _currentUser.value.role != UserRole.ADMIN) return
+        viewModelScope.launch {
+            repository.deleteSchedule(scheduleId)
+                .onSuccess { _snackbarMessage.emit("Timetable slot removed: $it") }
+                .onFailure { _snackbarMessage.emit("Error: ${it.localizedMessage}") }
+        }
+    }
+
+    // --- Section 4: Teacher Attendance ---
+    fun saveTeacherAttendance(
+        teacherId: String,
+        date: String,
+        status: AttendanceStatus,
+        remarks: String,
+        onSuccess: (TeacherAttendanceRecord) -> Unit = {}
+    ) {
+        if (!_currentUser.value.isAuthenticated || _currentUser.value.role != UserRole.ADMIN) {
+            viewModelScope.launch { _snackbarMessage.emit("Only Admin can mark Teacher Attendance.") }
+            return
+        }
+        viewModelScope.launch {
+            repository.saveTeacherAttendance(teacherId, date, status, remarks, _currentUser.value.name)
+                .onSuccess { rec ->
+                    _snackbarMessage.emit("Teacher attendance saved: ${rec.teacherName} (${rec.status.name})")
+                    onSuccess(rec)
+                }
+                .onFailure { _snackbarMessage.emit("Error: ${it.localizedMessage}") }
+        }
+    }
+
+    // --- Section 20: Digital Homework & Recitation Submissions ---
+    fun saveDigitalHomework(
+        existingId: String? = null,
+        title: String,
+        description: String,
+        homeworkType: String,
+        classId: String,
+        dueDate: String,
+        teacherFeedback: String = "",
+        status: String = "ASSIGNED",
+        onSuccess: (DigitalHomework) -> Unit = {}
+    ) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || (user.role != UserRole.ADMIN && user.role != UserRole.TEACHER)) return
+        viewModelScope.launch {
+            repository.saveDigitalHomework(existingId, title, description, homeworkType, classId, dueDate, teacherFeedback, status)
+                .onSuccess { hw ->
+                    _snackbarMessage.emit("Homework saved: ${hw.title}")
+                    onSuccess(hw)
+                }
+                .onFailure { _snackbarMessage.emit("Homework error: ${it.localizedMessage}") }
+        }
+    }
+
+    fun submitHomeworkAsParent(
+        homeworkId: String,
+        studentId: String,
+        note: String,
+        onSuccess: (DigitalHomework) -> Unit = {}
+    ) {
+        if (!_currentUser.value.isAuthenticated) return
+        viewModelScope.launch {
+            repository.submitHomeworkAsParent(homeworkId, studentId, note)
+                .onSuccess { hw ->
+                    _snackbarMessage.emit("Homework submitted for ${hw.submittedByStudentName}")
+                    onSuccess(hw)
+                }
+                .onFailure { _snackbarMessage.emit("Submission error: ${it.localizedMessage}") }
+        }
+    }
+
+    fun deleteDigitalHomework(homeworkId: String) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || (user.role != UserRole.ADMIN && user.role != UserRole.TEACHER)) return
+        viewModelScope.launch {
+            repository.deleteDigitalHomework(homeworkId)
+                .onSuccess { _snackbarMessage.emit("Homework removed: $it") }
+                .onFailure { _snackbarMessage.emit("Error: ${it.localizedMessage}") }
+        }
+    }
+
+    fun submitRecitation(
+        studentId: String,
+        surahName: String,
+        juzNumber: Int,
+        ayatRange: String,
+        durationSeconds: Int,
+        localAudioPath: String,
+        notes: String,
+        onSuccess: (QuranRecitationSubmission) -> Unit = {}
+    ) {
+        if (!_currentUser.value.isAuthenticated) return
+        viewModelScope.launch {
+            repository.submitRecitation(studentId, surahName, juzNumber, ayatRange, durationSeconds, localAudioPath, notes)
+                .onSuccess { rec ->
+                    _snackbarMessage.emit("Tilawat recording submitted for ${rec.studentName}")
+                    onSuccess(rec)
+                }
+                .onFailure { _snackbarMessage.emit("Recitation error: ${it.localizedMessage}") }
+        }
+    }
+
+    fun reviewRecitation(
+        recitationId: String,
+        score: Double,
+        maxScore: Double,
+        rating: String,
+        teacherFeedback: String,
+        onSuccess: (QuranRecitationSubmission) -> Unit = {}
+    ) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || (user.role != UserRole.ADMIN && user.role != UserRole.TEACHER)) return
+        viewModelScope.launch {
+            repository.reviewRecitation(recitationId, score, maxScore, rating, teacherFeedback, user.name)
+                .onSuccess { rec ->
+                    _snackbarMessage.emit("Recitation graded: ${rec.score.toInt()}/${rec.maxScore.toInt()}")
+                    onSuccess(rec)
+                }
+                .onFailure { _snackbarMessage.emit("Review error: ${it.localizedMessage}") }
+        }
+    }
+
+    fun deleteRecitation(recitationId: String) {
+        if (!_currentUser.value.isAuthenticated) return
+        viewModelScope.launch {
+            repository.deleteRecitation(recitationId)
+                .onSuccess { _snackbarMessage.emit("Recitation removed") }
+                .onFailure { _snackbarMessage.emit("Error: ${it.localizedMessage}") }
+        }
+    }
+
+    // --- Section 12: Hifaz 30-Para Management ---
+    fun updateStudentHifaz(
+        studentId: String,
+        hifazStartDate: String,
+        hifazCompletionDate: String,
+        completedParasCsv: String,
+        onSuccess: (Student) -> Unit = {}
+    ) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated || (user.role != UserRole.ADMIN && user.role != UserRole.TEACHER)) return
+        viewModelScope.launch {
+            repository.updateStudentHifaz(studentId, hifazStartDate, hifazCompletionDate, completedParasCsv)
+                .onSuccess { st ->
+                    val cnt = if (st.completedParasCsv.isBlank()) 0 else st.completedParasCsv.split(",").size
+                    _snackbarMessage.emit("Hifaz updated for ${st.fullName}: $cnt/30 Paras")
+                    onSuccess(st)
+                }
+                .onFailure { _snackbarMessage.emit("Hifaz update error: ${it.localizedMessage}") }
+        }
+    }
+
+    // --- Section 1: Self Password Change (Admin / Teacher / Parent) ---
+    fun changeOwnPassword(
+        currentPassword: String,
+        newPassword: String,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated) {
+            onResult(false, "Please sign in first.")
+            return
+        }
+        val effectiveUsername = user.username.ifBlank {
+            prefs.getString("active_username", "") ?: ""
+        }
+        viewModelScope.launch {
+            isRotatingOwnAdminTicket = true
+            try {
+                val cachedProfile = loadCachedProfile()
+                val res = repository.changeOwnPassword(
+                    username = effectiveUsername,
+                    currentPassword = currentPassword,
+                    newPassword = newPassword,
+                    cloudProfile = cachedProfile
+                )
+                res.onSuccess { updatedProfile ->
+                    if (updatedProfile != null) {
+                        saveCachedProfile(updatedProfile)
+                    }
+                    _snackbarMessage.emit("Password updated successfully!")
+                    onResult(true, null)
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Failed to change password."
+                    onResult(false, msg)
+                }
+            } finally {
+                isRotatingOwnAdminTicket = false
+            }
+        }
+    }
+
+    // --- Section 16, 17, 18: Reports, CSV Import, Backup & Restore, Activity Logs ---
+    fun logActivity(actionType: String, targetEntity: String, details: String) {
+        viewModelScope.launch {
+            repository.logActivity(actionType, targetEntity, details, _currentUser.value.name, _currentUser.value.role.name)
+        }
+    }
+
+    fun deleteActivityLog(logId: String) {
+        if (!_currentUser.value.isAuthenticated || _currentUser.value.role != UserRole.ADMIN) return
+        viewModelScope.launch {
+            repository.deleteActivityLog(logId)
+        }
+    }
+
+    fun exportReportCsv(reportType: String, onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            val csv = repository.exportReportCsv(reportType)
+            onReady(csv)
+        }
+    }
+
+    fun importStudentsFromCsv(csvText: String, onResult: (Boolean, String) -> Unit) {
+        if (!_currentUser.value.isAuthenticated || _currentUser.value.role != UserRole.ADMIN) {
+            onResult(false, "Only Admin can import student CSV records.")
+            return
+        }
+        viewModelScope.launch {
+            repository.importStudentsFromCsv(csvText)
+                .onSuccess { count ->
+                    val msg = "Imported $count student(s) successfully!"
+                    _snackbarMessage.emit(msg)
+                    onResult(true, msg)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "CSV import failed."
+                    _snackbarMessage.emit(msg)
+                    onResult(false, msg)
+                }
+        }
+    }
+
+    fun exportFullBackupJson(onReady: (String) -> Unit) {
+        if (!_currentUser.value.isAuthenticated || _currentUser.value.role != UserRole.ADMIN) return
+        viewModelScope.launch {
+            val json = repository.exportFullBackupJson()
+            logActivity("BACKUP_EXPORT", "Academy Data", "Exported full JSON backup")
+            onReady(json)
+        }
+    }
+
+    fun restoreFromBackupJson(jsonStr: String, onResult: (Boolean, String) -> Unit) {
+        if (!_currentUser.value.isAuthenticated || _currentUser.value.role != UserRole.ADMIN) {
+            onResult(false, "Only Admin can restore Academy backups.")
+            return
+        }
+        viewModelScope.launch {
+            repository.restoreFromBackupJson(jsonStr)
+                .onSuccess { count ->
+                    val msg = "Restored $count record(s) from backup!"
+                    _snackbarMessage.emit(msg)
+                    onResult(true, msg)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Restore failed."
+                    _snackbarMessage.emit(msg)
+                    onResult(false, msg)
+                }
+        }
+    }
+
+    fun markStudentPrayerOnce(
+        studentId: String,
+        slot: DailyPrayerSlot,
+        date: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        val user = _currentUser.value
+        if (!user.isAuthenticated) {
+            onResult(false, "Please sign in first.")
+            return
+        }
+        viewModelScope.launch {
+            repository.markStudentPrayerOnce(
+                studentId = studentId,
+                date = date,
+                slot = slot,
+                markedByUid = firebaseUid,
+                markedByName = user.name
+            ).onSuccess {
+                val msg = "${slot.displayName} marked for $date (Locked for today)"
+                _snackbarMessage.emit(msg)
+                onResult(true, msg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Already marked for today."
+                _snackbarMessage.emit(msg)
+                onResult(false, msg)
             }
         }
     }

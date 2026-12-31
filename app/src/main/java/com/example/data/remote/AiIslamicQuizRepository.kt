@@ -10,7 +10,9 @@ import com.example.data.models.GeneratedAiQuiz
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -58,23 +60,37 @@ class AiIslamicQuizRepository(
         )
     )
 
-    private val quizGenerationConfig = generationConfig {
+    private val primaryQuizGenerationConfig = generationConfig {
         responseMimeType = "application/json"
         responseSchema = quizSchema
         temperature = 0.65f
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.LOW
+        }
+    }
+
+    private val fallbackQuizGenerationConfig = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = quizSchema
+        temperature = 0.65f
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.MINIMAL
+        }
     }
 
     private val generativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = quizGenerationConfig
+            modelName = "gemini-4-hydrogen",
+            generationConfig = primaryQuizGenerationConfig
         )
     }
 
     private val fallbackModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
-            generationConfig = quizGenerationConfig
+            generationConfig = fallbackQuizGenerationConfig
         )
     }
 
@@ -103,15 +119,20 @@ class AiIslamicQuizRepository(
             appendLine("5. Avoid controversial sectarian topics; focus on Quran, Madni Qaida Tajweed rules, Wudu/Namaz Faraid & Sunnah, authentic Masnoon Duas, and Seerah.")
         }
 
-        // 1. Primary model: gemini-3.8-flash
+        // 1. Primary model: gemini-4-hydrogen (streaming + 25s timeout)
         val primaryResult = requestQuizFromModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-4-hydrogen",
             prompt = prompt,
             topic = topic,
             difficulty = difficulty,
-            safeCount = safeCount
+            safeCount = safeCount,
+            timeoutMs = 25_000L
         ) {
-            generativeModel.generateContent(prompt).text
+            val sb = StringBuilder()
+            generativeModel.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { sb.append(it) }
+            }
+            sb.toString()
         }
         if (primaryResult.isSuccess) {
             return@withContext primaryResult
@@ -120,15 +141,20 @@ class AiIslamicQuizRepository(
         val primaryErr = primaryResult.exceptionOrNull()
         Log.w(TAG, "Primary AI model failed (${primaryErr?.message}); trying fallback model", primaryErr)
 
-        // 2. Fallback model: gemini-3.5-flash-lite
+        // 2. Fallback model: gemini-3.5-flash-lite (streaming + 30s timeout)
         val fallbackResult = requestQuizFromModel(
             modelName = "gemini-3.5-flash-lite",
             prompt = prompt,
             topic = topic,
             difficulty = difficulty,
-            safeCount = safeCount
+            safeCount = safeCount,
+            timeoutMs = 30_000L
         ) {
-            fallbackModel.generateContent(prompt).text
+            val sb = StringBuilder()
+            fallbackModel.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { sb.append(it) }
+            }
+            sb.toString()
         }
         if (fallbackResult.isSuccess) {
             return@withContext fallbackResult
@@ -147,10 +173,11 @@ class AiIslamicQuizRepository(
         topic: AiQuizTopic,
         difficulty: AiQuizDifficulty,
         safeCount: Int,
+        timeoutMs: Long,
         call: suspend () -> String?
     ): Result<GeneratedAiQuiz> {
         return try {
-            val rawJson = withTimeout(35_000L) {
+            val rawJson = withTimeout(timeoutMs) {
                 call()
             }
             if (rawJson.isNullOrBlank()) {

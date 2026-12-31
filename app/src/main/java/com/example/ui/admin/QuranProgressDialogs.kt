@@ -65,12 +65,19 @@ fun QuranProgressCardItem(
                     )
                 }
                 val isDark = LocalIsDarkTheme.current
-                when (record.sabaqRating) {
-                    QuranProgressRating.EXCELLENT -> StatusBadge("EXCELLENT", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
-                    QuranProgressRating.VERY_GOOD -> StatusBadge("VERY GOOD", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
-                    QuranProgressRating.GOOD -> StatusBadge("GOOD", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
-                    QuranProgressRating.AVERAGE -> StatusBadge("AVERAGE", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
-                    QuranProgressRating.NEEDS_REVISION -> StatusBadge("REVISE", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    when (record.sabaqRating) {
+                        QuranProgressRating.EXCELLENT -> StatusBadge("EXCELLENT", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+                        QuranProgressRating.VERY_GOOD -> StatusBadge("VERY GOOD", adaptiveSuccessBg(isDark), adaptiveSuccessFg(isDark))
+                        QuranProgressRating.GOOD -> StatusBadge("GOOD", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                        QuranProgressRating.AVERAGE -> StatusBadge("AVERAGE", adaptiveWarningBg(isDark), adaptiveWarningFg(isDark))
+                        QuranProgressRating.NEEDS_REVISION -> StatusBadge("REVISE", adaptiveErrorBg(isDark), adaptiveErrorFg(isDark))
+                    }
+                    StatusBadge(
+                        text = if (record.isLessonCompleted) "LESSON COMPLETED" else "IN PROGRESS",
+                        containerColor = if (record.isLessonCompleted) adaptiveSuccessBg(isDark) else adaptiveWarningBg(isDark),
+                        contentColor = if (record.isLessonCompleted) adaptiveSuccessFg(isDark) else adaptiveWarningFg(isDark)
+                    )
                 }
             }
 
@@ -178,7 +185,23 @@ fun RecordQuranLessonDialog(
         mistakes: Int,
         remarks: String,
         nextTarget: String
-    ) -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onSubmitDetailed: ((
+        studentId: String,
+        date: String,
+        surah: String,
+        surahNumber: Int,
+        juz: Int,
+        startAyat: Int,
+        endAyat: Int,
+        rating: QuranProgressRating,
+        sabqi: String,
+        manzil: String,
+        mistakes: Int,
+        remarks: String,
+        nextTarget: String,
+        isLessonCompleted: Boolean
+    ) -> Unit)? = null
 ) {
     var selectedStudent by remember { mutableStateOf(students.firstOrNull()) }
     var date by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
@@ -192,6 +215,7 @@ fun RecordQuranLessonDialog(
     var mistakesStr by remember { mutableStateOf("0") }
     var remarks by remember { mutableStateOf("") }
     var nextTarget by remember { mutableStateOf("") }
+    var isLessonCompleted by remember { mutableStateOf(true) }
 
     var studentExpanded by remember { mutableStateOf(false) }
 
@@ -340,7 +364,21 @@ fun RecordQuranLessonDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Lesson Completed Today", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = isLessonCompleted,
+                        onCheckedChange = { isLessonCompleted = it }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
 
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                     TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -352,7 +390,11 @@ fun RecordQuranLessonDialog(
                             val startVal = (startAyatStr.toIntOrNull() ?: 1).coerceIn(1, 300)
                             val endVal = (endAyatStr.toIntOrNull() ?: 10).coerceIn(1, 300)
                             val mistVal = (mistakesStr.toIntOrNull() ?: 0).coerceIn(0, 200)
-                            onSubmit(stud.id, date, surahName, 1, juzVal, startVal, endVal, selectedRating, sabqiSummary, manzilSummary, mistVal, remarks, nextTarget)
+                            if (onSubmitDetailed != null) {
+                                onSubmitDetailed(stud.id, date, surahName, 1, juzVal, startVal, endVal, selectedRating, sabqiSummary, manzilSummary, mistVal, remarks, nextTarget, isLessonCompleted)
+                            } else {
+                                onSubmit(stud.id, date, surahName, 1, juzVal, startVal, endVal, selectedRating, sabqiSummary, manzilSummary, mistVal, remarks, nextTarget)
+                            }
                         },
                         enabled = selectedStudent != null && surahName.isNotBlank()
                     ) {
@@ -381,6 +423,7 @@ fun EditQuranLessonDialog(
     var mistakesStr by remember { mutableStateOf(record.mistakesCount.toString()) }
     var remarks by remember { mutableStateOf(record.teacherRemarks) }
     var nextTarget by remember { mutableStateOf(record.nextTarget) }
+    var isLessonCompleted by remember { mutableStateOf(record.isLessonCompleted) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -511,6 +554,20 @@ fun EditQuranLessonDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Lesson Completed", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = isLessonCompleted,
+                        onCheckedChange = { isLessonCompleted = it }
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
@@ -530,7 +587,8 @@ fun EditQuranLessonDialog(
                                     manzilSummary = manzilSummary,
                                     mistakesCount = (mistakesStr.toIntOrNull() ?: record.mistakesCount).coerceIn(0, 200),
                                     teacherRemarks = remarks,
-                                    nextTarget = nextTarget
+                                    nextTarget = nextTarget,
+                                    isLessonCompleted = isLessonCompleted
                                 )
                             )
                         },

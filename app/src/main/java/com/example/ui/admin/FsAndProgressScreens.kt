@@ -808,9 +808,22 @@ fun QuranProgressReportsScreen(
         RecordQuranLessonDialog(
             students = students,
             onDismiss = { showAddQuranDialog = false },
-            onSubmit = { studentId, date, surah, sNum, juz, start, end, rating, sabqi, manzil, mistakes, remarks, target ->
+            onSubmitDetailed = { studentId, date, surah, sNum, juz, start, end, rating, sabqi, manzil, mistakes, remarks, target, isCompleted ->
                 viewModel.recordQuranProgress(
-                    studentId, date, surah, sNum, juz, start, end, rating, sabqi, manzil, mistakes, remarks, target
+                    studentId = studentId,
+                    date = date,
+                    surahName = surah,
+                    surahNumber = sNum,
+                    juzNumber = juz,
+                    sabaqStart = start,
+                    sabaqEnd = end,
+                    rating = rating,
+                    sabqiSummary = sabqi,
+                    manzilSummary = manzil,
+                    mistakesCount = mistakes,
+                    teacherRemarks = remarks,
+                    nextTarget = target,
+                    isLessonCompleted = isCompleted
                 ) {
                     showAddQuranDialog = false
                 }

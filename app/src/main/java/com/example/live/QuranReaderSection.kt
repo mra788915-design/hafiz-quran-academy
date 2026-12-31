@@ -296,8 +296,9 @@ fun QuranReaderSection(
                                         style = MaterialTheme.typography.headlineSmall.copy(
                                             fontFamily = QuranArabicFontFamily,
                                             fontWeight = FontWeight.Normal,
+                                            letterSpacing = 0.sp,
                                             fontSize = (arabicFontSizeSp + 2).sp,
-                                            lineHeight = ((arabicFontSizeSp + 2) * 1.85f).sp,
+                                            lineHeight = ((arabicFontSizeSp + 2) * 1.88f).sp,
                                             textAlign = TextAlign.Center
                                         ),
                                         color = GoldChampagne,
@@ -463,7 +464,8 @@ fun QuranReaderSection(
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = QuranArabicFontFamily,
                                     fontSize = 21.sp,
-                                    fontWeight = FontWeight.Normal
+                                    fontWeight = FontWeight.Normal,
+                                    letterSpacing = 0.sp
                                 ),
                                 color = GoldChampagne
                             )
@@ -521,7 +523,8 @@ fun QuranReaderSection(
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = QuranArabicFontFamily,
                                     fontSize = 21.sp,
-                                    fontWeight = FontWeight.Normal
+                                    fontWeight = FontWeight.Normal,
+                                    letterSpacing = 0.sp
                                 ),
                                 color = GoldChampagne
                             )

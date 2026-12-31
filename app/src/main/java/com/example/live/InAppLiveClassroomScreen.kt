@@ -961,6 +961,8 @@ private fun StudioVideoStage(
                                 text = roomState.sabaqFocusText,
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontFamily = QuranArabicFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    letterSpacing = 0.sp,
                                     fontSize = 19.sp,
                                     lineHeight = 32.sp
                                 ),

@@ -30,11 +30,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.models.*
 import com.example.ui.AcademyViewModel
+import com.example.ui.admin.HifazManagementScreen
 import com.example.ui.admin.MadniQaidaLogCardItem
 import com.example.ui.admin.NamazLogCardItem
 import com.example.ui.admin.QuranProgressCardItem
 import com.example.ui.admin.StudentExamMarkRowCard
 import com.example.ui.admin.StudentOverallPerformanceSummaryCard
+import com.example.ui.admin.TimetableManagementScreen
 import com.example.ui.components.AiIslamicQuizScreen
 import com.example.ui.components.AnimatedEmeraldProgressBar
 import com.example.ui.components.AttendanceCalendarCard
@@ -42,9 +44,11 @@ import com.example.ui.components.BoardResultSearchScreen
 import com.example.ui.components.CertificatePreviewAndPrintDialog
 import com.example.ui.components.ChallanStatusBadge
 import com.example.ui.components.EmptyPlaceholderCard
+import com.example.ui.components.HomeworkAndRecitationScreen
 import com.example.ui.components.IslamicLibraryPortalScreen
 import com.example.ui.components.LeaveRequestCardItem
 import com.example.ui.components.OnlinePaymentQrDialog
+import com.example.ui.components.ParentDailyPrayerCheckInSection
 import com.example.ui.components.ParentOnlineClassesView
 import com.example.ui.components.PortalMenuGridCard
 import com.example.ui.components.PortalSubScreenBackBar
@@ -62,6 +66,7 @@ import com.example.ui.theme.adaptiveWarningFg
 import com.example.util.ChallanPdfGenerator
 import com.example.util.ExamReportPdfGenerator
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
 import java.util.*
 
 @Composable
@@ -144,6 +149,12 @@ fun ParentPortalMainScreen(
         else kotlinx.coroutines.flow.flowOf(emptyList())
     }.collectAsState(initial = emptyList())
 
+    val allPayments by viewModel.payments.collectAsState(initial = emptyList())
+    val childPayments = remember(allPayments, selectedChild) {
+        val cid = selectedChild?.id
+        if (cid.isNullOrBlank()) emptyList() else allPayments.filter { it.studentId == cid }
+    }
+
     val childExamMarks by remember(selectedChild) {
         if (selectedChild != null) viewModel.repository.getMarksByStudent(selectedChild!!.id)
         else kotlinx.coroutines.flow.flowOf(emptyList())
@@ -168,6 +179,12 @@ fun ParentPortalMainScreen(
     val activeChildNormalizedRoll = selectedChild?.admissionNumber?.trim()?.uppercase(Locale.US).orEmpty()
     val isChildResultClaimed = activeChildNormalizedRoll.isNotBlank() && activeChildNormalizedRoll in claimedRollNumbers
     var parentExamFilter by remember { mutableStateOf<ExamType?>(null) }
+    val allPrayerCheckIns by viewModel.studentPrayerCheckIns.collectAsState(initial = emptyList())
+    val todayDateStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    val childTodayPrayedCount = remember(allPrayerCheckIns, selectedChild, todayDateStr) {
+        val cid = selectedChild?.id ?: return@remember 0
+        allPrayerCheckIns.count { it.studentId == cid && it.date == todayDateStr }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         if (myChildren.isEmpty()) {
@@ -176,7 +193,8 @@ fun ParentPortalMainScreen(
                     greetingName = currentUser.name,
                     contextPillLabel = "Family Portal • والدین و سرپرست",
                     subtitle = "No linked student record yet",
-                    gradientColors = listOf(EmeraldDeep, EmeraldPrimary, Color(0xFF0F766E))
+                    gradientColors = if (com.example.ui.theme.LocalIsDarkTheme.current) listOf(Color(0xFF073234), Color(0xFF0F5655), Color(0xFF136F6B))
+                    else listOf(Color(0xFF055A44), Color(0xFF0E7A5F), Color(0xFF149172))
                 )
             }
             EmptyPlaceholderCard(
@@ -197,7 +215,11 @@ fun ParentPortalMainScreen(
                 5 -> "Online Live Classes"
                 6 -> "Quran, Qaida & Duas"
                 7 -> "AI Islamic Quiz Studio"
-                else -> "Islamic Kids Games"
+                8 -> "Islamic Kids Games"
+                9 -> "Homework & Tilawat Audio"
+                10 -> "30-Para Hifaz Tracker"
+                11 -> "Class Timetable"
+                else -> "5-Time Namaz Check-In"
             }
             PortalSubScreenBackBar(
                 title = sectionTitle,
@@ -234,7 +256,8 @@ fun ParentPortalMainScreen(
                             greetingName = currentUser.name,
                             contextPillLabel = selectedChild?.let { "${it.fullName} • ${it.className}" } ?: "Family Portal",
                             subtitle = selectedChild?.let { "Adm #${it.admissionNumber} • ${it.quranLevel}" } ?: "والدین و سرپرست",
-                            gradientColors = listOf(EmeraldDeep, EmeraldPrimary, Color(0xFF0F766E)),
+                            gradientColors = if (com.example.ui.theme.LocalIsDarkTheme.current) listOf(Color(0xFF073234), Color(0xFF0F5655), Color(0xFF136F6B))
+                            else listOf(Color(0xFF055A44), Color(0xFF0E7A5F), Color(0xFF149172)),
                             onContextPillClick = if (myChildren.size > 1) {
                                 { showChildSwitcherDialog = true }
                             } else null,
@@ -320,6 +343,34 @@ fun ParentPortalMainScreen(
                                 }
                             }
                         }
+                    }
+
+                    item {
+                        val todayPrayersForChild = remember(allPrayerCheckIns, selectedChild, todayDateStr) {
+                            val cid = selectedChild?.id ?: return@remember emptyList()
+                            allPrayerCheckIns.filter { it.studentId == cid && it.date == todayDateStr }
+                        }
+                        val parasDone = remember(selectedChild) {
+                            selectedChild?.completedParasCsv
+                                ?.split(",")
+                                ?.mapNotNull { it.trim().toIntOrNull() }
+                                ?.distinct()
+                                ?.size ?: 0
+                        }
+                        VisualizedPortalDashboardStrip(
+                            attendanceRecords = childAttendance,
+                            challans = childChallans,
+                            progressRecords = childProgress,
+                            examMarks = uploadedChildMarks,
+                            todayPrayerCheckIns = todayPrayersForChild,
+                            completedParasCount = parasDone,
+                            onOpenAttendance = { selectedSection = 1 },
+                            onOpenFees = { selectedSection = 2 },
+                            onOpenQuranProgress = { selectedSection = 0 },
+                            onOpenHifaz = { selectedSection = 10 },
+                            onOpenExams = { selectedSection = 4 },
+                            onOpenNamaz = { selectedSection = 12 }
+                        )
                     }
 
                     item {
@@ -478,6 +529,66 @@ fun ParentPortalMainScreen(
                             )
                         }
                     }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            PortalMenuGridCard(
+                                title = "Homework & Audio",
+                                subtitle = "Submit Task & Tilawat",
+                                icon = Icons.Default.Mic,
+                                accentColor = Color(0xFF9333EA),
+                                badgeText = "SUBMIT",
+                                onClick = { selectedSection = 9 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_homework_audio")
+                            )
+                            PortalMenuGridCard(
+                                title = "30-Para Hifaz",
+                                subtitle = "Para Progress Grid",
+                                icon = Icons.Default.AutoStories,
+                                accentColor = Color(0xFF0B4F32),
+                                badgeText = "HIFAZ",
+                                onClick = { selectedSection = 10 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_hifaz")
+                            )
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            PortalMenuGridCard(
+                                title = "Class Timetable",
+                                subtitle = "Weekly Schedule",
+                                icon = Icons.Default.Schedule,
+                                accentColor = Color(0xFF0284C7),
+                                onClick = { selectedSection = 11 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_timetable")
+                            )
+                            PortalMenuGridCard(
+                                title = "5-Time Namaz",
+                                subtitle = "$childTodayPrayedCount/5 Prayed Today",
+                                icon = Icons.Default.Mosque,
+                                accentColor = Color(0xFF0F766E),
+                                badgeText = "$childTodayPrayedCount/5",
+                                showLiveDot = childTodayPrayedCount < 5,
+                                onClick = { selectedSection = 12 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("parent_tab_daily_namaz")
+                            )
+                        }
+                    }
                 }
             }
 
@@ -572,18 +683,48 @@ fun ParentPortalMainScreen(
                             }
                         }
                         1 -> {
-                            if (childNamazLogs.isEmpty()) {
-                                EmptyPlaceholderCard(
-                                    title = "No Namaz & Dua logs yet",
-                                    subtitle = "Daily Salah, Wudu, and Masnoon Duas updates from the Teacher will appear here.",
-                                    icon = Icons.Default.Mosque
-                                )
-                            } else {
-                                LazyColumn(
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                    modifier = Modifier.fillMaxSize()
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { selectedSection = 12 }
+                                        .testTag("parent_subtab_open_daily_namaz_btn")
                                 ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Default.Mosque, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            Column {
+                                                Text("Daily 5-Namaz One-Time Check-In", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                                                Text("$childTodayPrayedCount/5 Prayers Marked Today • Tap to Open", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                        Icon(Icons.Default.ChevronRight, contentDescription = null)
+                                    }
+                                }
+                                if (childNamazLogs.isEmpty()) {
+                                    EmptyPlaceholderCard(
+                                        title = "No Teacher Namaz & Dua logs yet",
+                                        subtitle = "Daily Salah, Wudu, and Masnoon Duas updates from the Teacher will appear here.",
+                                        icon = Icons.Default.Mosque
+                                    )
+                                } else {
+                                    LazyColumn(
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
                                     item {
                                         val isDark = LocalIsDarkTheme.current
                                         val cardBg = adaptiveSuccessBg(isDark)
@@ -630,6 +771,7 @@ fun ParentPortalMainScreen(
                                         NamazLogCardItem(rec)
                                     }
                                 }
+                            }
                             }
                         }
                         else -> {
@@ -972,6 +1114,41 @@ fun ParentPortalMainScreen(
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text("Download / Print 3-Copy QR Challan PDF")
                                     }
+
+                                    if (challan.amountPaid > 0) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        FilledTonalButton(
+                                            onClick = {
+                                                val matchedPayment = childPayments.firstOrNull { it.challanId == challan.id }
+                                                    ?: FeePayment(
+                                                        challanId = challan.id,
+                                                        challanNumber = challan.challanNumber,
+                                                        studentId = challan.studentId,
+                                                        studentName = challan.studentName,
+                                                        amount = challan.amountPaid,
+                                                        paymentDate = challan.paymentDate.ifBlank { challan.issueDate },
+                                                        paymentMethod = challan.paymentMethod.ifBlank { "Academy Office" },
+                                                        receiptNumber = challan.transactionRef.ifBlank { "RCPT-${challan.challanNumber}" },
+                                                        receivedBy = "Academy Office",
+                                                        remarks = "Digital Fee Receipt (${challan.billingMonth} ${challan.billingYear})"
+                                                    )
+                                                val file = ChallanPdfGenerator.generatePaymentReceiptPdf(
+                                                    context = context,
+                                                    payment = matchedPayment,
+                                                    challan = challan,
+                                                    settings = settings
+                                                )
+                                                ChallanPdfGenerator.printOrOpenPdf(context, file)
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("parent_download_receipt_btn_${challan.id}")
+                                        ) {
+                                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Download Digital Fee Receipt PDF")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1005,7 +1182,7 @@ fun ParentPortalMainScreen(
                 if (activeChild == null) {
                     EmptyPlaceholderCard(
                         title = "Select a child",
-                        subtitle = "Choose your child above to view their Tests, Mid Exams, Final Exams & Result Card.",
+                        subtitle = "Choose your child above to view their Quizzes, Mid Exams, Final Exams & Result Card.",
                         icon = Icons.Default.Assessment
                     )
                 } else {
@@ -1013,7 +1190,7 @@ fun ParentPortalMainScreen(
                         if (parentExamFilter == null) uploadedChildMarks
                         else uploadedChildMarks.filter { it.examType == parentExamFilter }
                     }
-                    val filterLabel = parentExamFilter?.displayLabel ?: "All Tests, Mid & Final Exams"
+                    val filterLabel = parentExamFilter?.displayLabel ?: "All Quizzes, Mid & Final Exams"
                     val isDark = LocalIsDarkTheme.current
 
                     LazyColumn(
@@ -1258,6 +1435,43 @@ fun ParentPortalMainScreen(
                     viewModel = viewModel,
                     onOpenExamPortal = { selectedSection = 4 }
                 )
+            }
+
+            9 -> {
+                HomeworkAndRecitationScreen(
+                    viewModel = viewModel,
+                    isTeacherOrAdmin = false,
+                    selectedChild = selectedChild
+                )
+            }
+
+            10 -> {
+                HifazManagementScreen(
+                    viewModel = viewModel,
+                    studentScopeOverride = selectedChild?.let { listOf(it) } ?: emptyList(),
+                    canEdit = false
+                )
+            }
+
+            11 -> {
+                TimetableManagementScreen(
+                    viewModel = viewModel,
+                    canEdit = false,
+                    allowedClassIds = selectedChild?.classId?.let { setOf(it) } ?: emptySet()
+                )
+            }
+
+            12 -> {
+                selectedChild?.let { child ->
+                    ParentDailyPrayerCheckInSection(
+                        student = child,
+                        todayDate = todayDateStr,
+                        checkIns = allPrayerCheckIns,
+                        onConfirmMarkPrayer = { slot ->
+                            viewModel.markStudentPrayerOnce(child.id, slot, todayDateStr)
+                        }
+                    )
+                }
             }
         }
         }

@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -34,16 +35,19 @@ import com.example.ui.admin.EditMadniQaidaLogDialog
 import com.example.ui.admin.EditNamazLogDialog
 import com.example.ui.admin.EditQuranLessonDialog
 import com.example.ui.admin.ExamTypeBadge
+import com.example.ui.admin.HifazManagementScreen
 import com.example.ui.admin.MadniQaidaLogCardItem
 import com.example.ui.admin.NamazLogCardItem
 import com.example.ui.admin.QuranProgressCardItem
 import com.example.ui.admin.RecordMadniQaidaLogDialog
 import com.example.ui.admin.RecordNamazLogDialog
 import com.example.ui.admin.RecordQuranLessonDialog
+import com.example.ui.admin.TimetableManagementScreen
 import com.example.ui.admin.UploadBatchExamMarksDialog
 import com.example.ui.components.AttendanceCalendarCard
 import com.example.ui.components.BoardResultSearchScreen
 import com.example.ui.components.EmptyPlaceholderCard
+import com.example.ui.components.HomeworkAndRecitationScreen
 import com.example.ui.components.IslamicLibraryPortalScreen
 import com.example.ui.components.LeaveRequestCardItem
 import com.example.ui.components.OnlineClassesManagementView
@@ -53,6 +57,8 @@ import com.example.ui.components.PortalWelcomeBanner
 import com.example.ui.components.ReviewLeaveDialog
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.StudentDigitalIdCardDialog
+import com.example.ui.components.TeacherStudentNamazReportView
+import com.example.util.ChallanPdfGenerator
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.adaptiveInfoBg
 import com.example.ui.theme.adaptiveInfoFg
@@ -71,9 +77,13 @@ fun TeacherPortalMainScreen(
     viewModel: AcademyViewModel,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val currentUser by viewModel.currentUser.collectAsState()
     val allClasses by viewModel.classes.collectAsState(initial = emptyList())
     val allStudents by viewModel.activeStudents.collectAsState(initial = emptyList())
+    val allTeachers by viewModel.teachers.collectAsState(initial = emptyList())
+    val allTeacherAtt by viewModel.teacherAttendance.collectAsState(initial = emptyList())
+    val settings by viewModel.academySettings.collectAsState()
     val progressList by viewModel.quranProgressList.collectAsState(initial = emptyList())
     val namazLogs by viewModel.namazLogsList.collectAsState(initial = emptyList())
     val qaidaLogs by viewModel.madniQaidaLogsList.collectAsState(initial = emptyList())
@@ -83,6 +93,13 @@ fun TeacherPortalMainScreen(
     val allOnlineClasses by viewModel.onlineClasses.collectAsState(initial = emptyList())
     val holidays by viewModel.holidays.collectAsState(initial = emptyList())
     val allAttendance by viewModel.allAttendance.collectAsState(initial = emptyList())
+
+    val myTeacherProfile = remember(allTeachers, currentUser) {
+        allTeachers.firstOrNull { it.id == currentUser.teacherId }
+    }
+    val myTeacherAttendanceLogs = remember(allTeacherAtt, currentUser) {
+        allTeacherAtt.filter { it.teacherId == currentUser.teacherId }
+    }
 
     // Strictly isolate to classes & students assigned to this authenticated Teacher ONLY
     val assignedClasses = remember(allClasses, currentUser) {
@@ -143,6 +160,16 @@ fun TeacherPortalMainScreen(
     }
     val hasLiveOnlineClass = remember(teacherOnlineClasses) {
         teacherOnlineClasses.any { it.status == OnlineClassStatus.LIVE_NOW }
+    }
+    val allPrayerCheckIns by viewModel.studentPrayerCheckIns.collectAsState(initial = emptyList())
+    val todayDateStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    val teacherPrayerCheckIns = remember(allPrayerCheckIns, myStudentIds) {
+        allPrayerCheckIns.filter { it.studentId in myStudentIds }
+    }
+    val todayFullPrayersCount = remember(teacherStudents, teacherPrayerCheckIns, todayDateStr) {
+        teacherStudents.count { st ->
+            teacherPrayerCheckIns.count { it.studentId == st.id && it.date == todayDateStr } >= 5
+        }
     }
 
     var selectedSection by remember { mutableStateOf<Int?>(null) } // null = 2-Column Home Grid
@@ -290,8 +317,8 @@ fun TeacherPortalMainScreen(
                         editingTeacherExam = null
                         showCreateExamDialog = true
                     },
-                    icon = { Icon(Icons.Default.Add, contentDescription = "Add Test or Exam") },
-                    text = { Text("Add Test / Exam") },
+                    icon = { Icon(Icons.Default.Add, contentDescription = "Add Quiz or Exam") },
+                    text = { Text("Add Quiz / Exam") },
                     modifier = Modifier.testTag("teacher_add_exam_fab")
                 )
             }
@@ -310,7 +337,11 @@ fun TeacherPortalMainScreen(
                     3 -> "Student Leave Requests" to "$pendingLeavesCount Pending Approval"
                     4 -> "Exams & Marks" to "${teacherExams.size} Scheduled Assessments"
                     5 -> "Online Live Classes" to "In-App Studio & Meet Links"
-                    else -> "Quran, Qaida & Duas" to "Tap Arabic Word to Recite"
+                    6 -> "Quran, Qaida & Duas" to "Tap Arabic Word to Recite"
+                    7 -> "30-Para Hifaz Tracker" to "Manage Sabaq Para Progress"
+                    8 -> "Halaqah Timetable" to "Weekly Class Schedule"
+                    9 -> "Homework & Audio Review" to "Assign Homework & Grade Tilawat"
+                    else -> "Student Namaz Report" to "Daily 5-Time Prayer Tracking"
                 }
                 PortalSubScreenBackBar(
                     title = sectionTitle,
@@ -338,8 +369,76 @@ fun TeacherPortalMainScreen(
                                 greetingName = currentUser.name,
                                 contextPillLabel = "${assignedClasses.size} Halaqahs • ${teacherStudents.size} Students",
                                 subtitle = "Teacher Faculty Portal • اساتذہ کرام",
-                                gradientColors = listOf(Color(0xFF1E1B4B), Color(0xFF4338CA), Color(0xFF0A5C3E))
+                                gradientColors = if (com.example.ui.theme.LocalIsDarkTheme.current) listOf(Color(0xFF073234), Color(0xFF0F5655), Color(0xFF136F6B))
+                                else listOf(Color(0xFF055A44), Color(0xFF0E7A5F), Color(0xFF149172)),
+                                trailingActionContent = {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.White.copy(alpha = 0.22f),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                                                val file = ChallanPdfGenerator.generateIdCardPdf(
+                                                    context = context,
+                                                    isTeacher = true,
+                                                    fullName = currentUser.name,
+                                                    secondaryLabel = myTeacherProfile?.email?.ifBlank { "Faculty Member" } ?: "Faculty Member",
+                                                    idNumber = myTeacherProfile?.id?.take(8)?.uppercase(Locale.US) ?: "USTADH",
+                                                    classOrSubjects = assignedClasses.joinToString(", ") { it.name }.ifBlank { "Assigned Halaqahs" },
+                                                    phone = myTeacherProfile?.contactNumber ?: "",
+                                                    branchName = settings.address.ifBlank { "Main Campus" },
+                                                    issuedDate = today,
+                                                    settings = settings
+                                                )
+                                                ChallanPdfGenerator.printOrOpenPdf(context, file)
+                                            }
+                                            .testTag("teacher_print_id_pdf_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(Icons.Default.Badge, contentDescription = "ID PDF", tint = Color.White, modifier = Modifier.size(15.dp))
+                                            Text("ID PDF", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                                        }
+                                    }
+                                }
                             )
+                        }
+
+                        if (myTeacherAttendanceLogs.isNotEmpty()) {
+                            item {
+                                val presentCount = myTeacherAttendanceLogs.count { it.status == AttendanceStatus.PRESENT }
+                                val leaveCount = myTeacherAttendanceLogs.count { it.status == AttendanceStatus.LEAVE }
+                                val absentCount = myTeacherAttendanceLogs.count { it.status == AttendanceStatus.ABSENT }
+                                val isDark = LocalIsDarkTheme.current
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = adaptiveSuccessBg(isDark),
+                                    border = BorderStroke(1.dp, adaptiveSuccessFg(isDark).copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = adaptiveSuccessFg(isDark), modifier = Modifier.size(20.dp))
+                                            Text(
+                                                text = "My Faculty Attendance: $presentCount Present • $leaveCount Leave • $absentCount Absent",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = adaptiveSuccessFg(isDark)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if (pendingLeavesCount > 0 || holidays.isNotEmpty()) {
@@ -460,7 +559,7 @@ fun TeacherPortalMainScreen(
                             ) {
                                 PortalMenuGridCard(
                                     title = "Exams & Marks",
-                                    subtitle = "Tests, Mid & Final",
+                                    subtitle = "Quizzes, Mid & Final",
                                     icon = Icons.Default.Assessment,
                                     accentColor = Color(0xFFEC4899),
                                     badgeText = "${teacherExams.size}",
@@ -513,6 +612,65 @@ fun TeacherPortalMainScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("teacher_tab_att_calendar")
+                                )
+                            }
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                PortalMenuGridCard(
+                                    title = "Hifaz 30-Para",
+                                    subtitle = "Update Para Grid",
+                                    icon = Icons.Default.AutoStories,
+                                    accentColor = Color(0xFF0B4F32),
+                                    badgeText = "30 PARA",
+                                    onClick = { selectedSection = 7 },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_hifaz")
+                                )
+                                PortalMenuGridCard(
+                                    title = "Timetable",
+                                    subtitle = "Class Schedule",
+                                    icon = Icons.Default.Schedule,
+                                    accentColor = Color(0xFF0284C7),
+                                    onClick = { selectedSection = 8 },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_timetable")
+                                )
+                            }
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                PortalMenuGridCard(
+                                    title = "Homework & Audio",
+                                    subtitle = "Assign & Grade Tilawat",
+                                    icon = Icons.Default.Mic,
+                                    accentColor = Color(0xFF9333EA),
+                                    badgeText = "AUDIO",
+                                    onClick = { selectedSection = 9 },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_homework_audio")
+                                )
+                                PortalMenuGridCard(
+                                    title = "Namaz Reports",
+                                    subtitle = "5-Prayer Tracker",
+                                    icon = Icons.Default.Mosque,
+                                    accentColor = Color(0xFF0F766E),
+                                    badgeText = "$todayFullPrayersCount FULL",
+                                    onClick = { selectedSection = 10 },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("teacher_tab_namaz_report")
                                 )
                             }
                         }
@@ -1059,7 +1217,7 @@ fun TeacherPortalMainScreen(
                             ) {
                                 Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Create New Test / Mid / Final Exam")
+                                Text("Create New Quiz / Mid / Final Exam")
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                         }
@@ -1068,9 +1226,9 @@ fun TeacherPortalMainScreen(
                             EmptyPlaceholderCard(
                                 title = "No scheduled exams for your classes",
                                 subtitle = if (assignedClasses.isEmpty()) {
-                                    "No Halaqah is assigned to you yet. Once Administration assigns your class, you can create Tests, Mid Exams, or Final Exams here."
+                                    "No Halaqah is assigned to you yet. Once Administration assigns your class, you can create Quizzes, Mid Exams, or Final Exams here."
                                 } else {
-                                    "Tap 'Create New Test / Mid / Final Exam' above to schedule an exam for your assigned class and upload student marks."
+                                    "Tap 'Create New Quiz / Mid / Final Exam' above to schedule an exam for your assigned class and upload student marks."
                                 },
                                 icon = Icons.Default.Assessment
                             )
@@ -1094,7 +1252,7 @@ fun TeacherPortalMainScreen(
                                         ) {
                                             Icon(Icons.Default.EditNote, contentDescription = null, tint = adaptiveInfoFg(isDark))
                                             Text(
-                                                text = "Schedule Tests, Mid Exams, or Final Exams for your assigned classes and upload student marks. (Exam/mark deletion remains Admin-only.)",
+                                                text = "Schedule Quizzes, Mid Exams, or Final Exams for your assigned classes and upload student marks. (Exam/mark deletion remains Admin-only.)",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = adaptiveInfoFg(isDark)
                                             )
@@ -1193,6 +1351,39 @@ fun TeacherPortalMainScreen(
                         showHeroHeader = false
                     )
                 }
+
+                7 -> {
+                    HifazManagementScreen(
+                        viewModel = viewModel,
+                        studentScopeOverride = teacherStudents,
+                        canEdit = true
+                    )
+                }
+
+                8 -> {
+                    TimetableManagementScreen(
+                        viewModel = viewModel,
+                        canEdit = false,
+                        allowedClassIds = assignedClsIds
+                    )
+                }
+
+                9 -> {
+                    HomeworkAndRecitationScreen(
+                        viewModel = viewModel,
+                        isTeacherOrAdmin = true,
+                        assignedClassesOverride = assignedClasses,
+                        studentScopeOverride = teacherStudents
+                    )
+                }
+
+                10 -> {
+                    TeacherStudentNamazReportView(
+                        students = teacherStudents,
+                        checkIns = teacherPrayerCheckIns,
+                        todayDate = todayDateStr
+                    )
+                }
             }
             }
         }
@@ -1202,9 +1393,22 @@ fun TeacherPortalMainScreen(
         RecordQuranLessonDialog(
             students = teacherStudents,
             onDismiss = { showLessonDialog = false },
-            onSubmit = { studentId, date, surah, sNum, juz, start, end, rating, sabqi, manzil, mistakes, remarks, target ->
+            onSubmitDetailed = { studentId, date, surah, sNum, juz, start, end, rating, sabqi, manzil, mistakes, remarks, target, isCompleted ->
                 viewModel.recordQuranProgress(
-                    studentId, date, surah, sNum, juz, start, end, rating, sabqi, manzil, mistakes, remarks, target
+                    studentId = studentId,
+                    date = date,
+                    surahName = surah,
+                    surahNumber = sNum,
+                    juzNumber = juz,
+                    sabaqStart = start,
+                    sabaqEnd = end,
+                    rating = rating,
+                    sabqiSummary = sabqi,
+                    manzilSummary = manzil,
+                    mistakesCount = mistakes,
+                    teacherRemarks = remarks,
+                    nextTarget = target,
+                    isLessonCompleted = isCompleted
                 ) {
                     showLessonDialog = false
                 }

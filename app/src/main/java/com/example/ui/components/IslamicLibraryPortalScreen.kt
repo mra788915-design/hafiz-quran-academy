@@ -69,9 +69,7 @@ fun IslamicLibraryPortalScreen(
                     if (onBackClick != null) {
                         IconButton(
                             onClick = onBackClick,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("islamic_library_back_btn")
+                            modifier = Modifier.testTag("islamic_library_back_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -82,8 +80,11 @@ fun IslamicLibraryPortalScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = formatBilingualUrduText("قرآن مجید، مدنی قاعدہ اور مسنون دعائیں", urduSizeMultiplier = 1.2f),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            text = formatBilingualUrduText("قرآن مجید، مدنی قاعدہ اور مسنون دعائیں", urduSizeMultiplier = 1.25f),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 30.sp
+                            ),
                             color = GoldChampagne
                         )
                         Text(
@@ -92,9 +93,9 @@ fun IslamicLibraryPortalScreen(
                             color = Color.White
                         )
                         Text(
-                            text = portalSubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.85f)
+                            text = formatBilingualUrduText(portalSubtitle, urduSizeMultiplier = 1.15f),
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                            color = Color.White.copy(alpha = 0.88f)
                         )
                     }
                     Icon(
@@ -186,15 +187,15 @@ fun IslamicLibraryPortalScreen(
             ) {
                 IconButton(
                     onClick = { if (arabicFontSizeSp > 18) arabicFontSizeSp -= 2 },
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
-                    Text("A-", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("A-", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
                 IconButton(
                     onClick = { if (arabicFontSizeSp < 38) arabicFontSizeSp += 2 },
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
-                    Text("A+", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("A+", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
             }
         }
@@ -311,7 +312,9 @@ private fun PortalMadniQaidaView(
                             text = selectedLesson.titleUrdu,
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontFamily = JameelNooriNastaleeqFontFamily,
-                                fontSize = 20.sp
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 21.sp,
+                                lineHeight = 31.sp
                             ),
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -423,7 +426,8 @@ private fun PortalMadniQaidaView(
                                         style = MaterialTheme.typography.headlineSmall.copy(
                                             fontFamily = QuranArabicFontFamily,
                                             fontSize = arabicFontSizeSp.sp,
-                                            fontWeight = FontWeight.Normal
+                                            fontWeight = FontWeight.Normal,
+                                            letterSpacing = 0.sp
                                         ),
                                         color = if (isHighlighted) Color.White else Color(0xFFFDE68A),
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
@@ -529,7 +533,9 @@ private fun PortalNamazDuasView(
                                     text = item.titleUrdu,
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontFamily = JameelNooriNastaleeqFontFamily,
-                                        fontSize = 18.sp
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 19.sp,
+                                        lineHeight = 29.sp
                                     ),
                                     color = EmeraldDeep
                                 )

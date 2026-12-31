@@ -7,7 +7,8 @@ import java.util.UUID
 enum class UserRole {
     ADMIN,
     TEACHER,
-    PARENT
+    PARENT,
+    STUDENT
 }
 
 enum class StudentStatus {
@@ -60,7 +61,7 @@ enum class NamazProgressRating {
 }
 
 enum class ExamType(val displayLabel: String, val shortLabel: String) {
-    TEST("Test / Monthly Quiz", "Test"),
+    TEST("Quiz / Monthly Assessment", "Quiz"),
     MID_EXAM("Mid-Term Exam", "Mid Exam"),
     FINAL_EXAM("Final-Term Exam", "Final Exam")
 }
@@ -136,6 +137,11 @@ data class Student(
     val finalGrade: String = "",
     val certificateRemarks: String = "",
     val photoUri: String = "",
+    val branchId: String = "",
+    val branchName: String = "Main Campus",
+    val hifazStartDate: String = "",
+    val hifazCompletionDate: String = "",
+    val completedParasCsv: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -202,6 +208,7 @@ data class QuranProgressRecord(
     val mistakesCount: Int = 0,
     val teacherRemarks: String = "",
     val nextTarget: String = "",
+    val isLessonCompleted: Boolean = true,
     val timestamp: Long = System.currentTimeMillis()
 )
 
@@ -275,6 +282,7 @@ data class FeeChallan(
     val studentId: String,
     val admissionNumber: String,
     val studentName: String,
+    val guardianName: String = "",
     val classId: String,
     val className: String,
     val billingMonth: String, // e.g. "October"
@@ -282,6 +290,7 @@ data class FeeChallan(
     val issueDate: String,
     val dueDate: String,
     val monthlyTuitionFee: Double,
+    val admissionFee: Double = 0.0,
     val additionalCharges: Double = 0.0,
     val discountAmount: Double = 0.0,
     val fsAssistanceAmount: Double = 0.0,
@@ -353,7 +362,11 @@ data class ScheduleItem(
     val startTime: String, // 07:30 AM
     val endTime: String, // 09:30 AM
     val subjectOrHalaqah: String, // Sabaq (New Lesson), Sabqi (Revision), Tajweed
-    val teacherName: String
+    val teacherName: String,
+    val teacherId: String = "",
+    val isRescheduled: Boolean = false,
+    val rescheduleNote: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "exams")
@@ -415,7 +428,15 @@ data class AcademySettings(
     val bankName: String = "EasyPaisa (Raast QR) & JazzCash",
     val bankAccountNumber: String = "EP: 03493895409 | JC: 03707304820",
     val paymentInstructions: String = "Scan Official EasyPaisa/Raast QR Code (03493895409 - MUHAMMAD RIZWAN) via EasyPaisa, JazzCash, or any Banking App, or transfer manually to JazzCash 03707304820 / EasyPaisa 03493895409.",
-    val authorizedSignatory: String = "Principal / Nazim-e-Aala"
+    val authorizedSignatory: String = "Principal / Nazim-e-Aala",
+    val logoFilePath: String = "",
+    val academicSession: String = "2026-2027",
+    val challanDueDay: Int = 10,
+    val defaultAdmissionFee: Double = 0.0,
+    val challanPrefix: String = "HQA",
+    val certificateHeaderNote: String = "Sanad-e-Takmeel • Accredited Quranic Education",
+    val teacherSignatureLabel: String = "Ustadh / Halaqah In-Charge",
+    val languageCode: String = "BI" // EN, UR, BI
 )
 
 enum class NotificationCategory(val displayLabel: String) {
@@ -570,6 +591,8 @@ enum class HolidayType(val displayLabel: String) {
     ACADEMY_BREAK("Academy Holiday / Chutti"),
     ISLAMIC_FESTIVAL("Islamic / Eid Holiday"),
     NATIONAL("Public / National Holiday"),
+    ACADEMY_FUNCTION("Academy Function / Annual Jalsa"),
+    MEHFIL_EVENT("Mehfil-e-Milad / Special Event"),
     SPECIAL("Special Closure")
 }
 
@@ -705,4 +728,136 @@ data class BoardResultSummary(
     val subjects: List<BoardResultSubjectEntry> = emptyList(),
     val updatedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "courses")
+data class AcademyCourse(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val description: String = "",
+    val durationMonths: Int = 12,
+    val courseFee: Double = 3000.0,
+    val assignedTeacherId: String = "",
+    val assignedTeacherName: String = "",
+    val isActive: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "branches")
+data class AcademyBranch(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val code: String = "MAIN",
+    val address: String = "",
+    val phone: String = "",
+    val inChargeName: String = "",
+    val isMainBranch: Boolean = false,
+    val isActive: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "teacher_attendance")
+data class TeacherAttendanceRecord(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val date: String, // YYYY-MM-DD
+    val teacherId: String,
+    val teacherName: String,
+    val status: AttendanceStatus,
+    val remarks: String = "",
+    val markedByName: String = "Administration",
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "digital_homework")
+data class DigitalHomework(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val description: String,
+    val homeworkType: String = "Quran Sabaq / Tajweed",
+    val classId: String,
+    val className: String,
+    val teacherId: String = "",
+    val teacherName: String = "",
+    val dueDate: String,
+    val assignedDate: String,
+    val status: String = "ASSIGNED", // ASSIGNED, SUBMITTED, GRADED
+    val parentSubmitted: Boolean = false,
+    val parentSubmissionNote: String = "",
+    val submittedByStudentId: String = "",
+    val submittedByStudentName: String = "",
+    val teacherFeedback: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "recitations")
+data class QuranRecitationSubmission(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val studentId: String,
+    val studentName: String,
+    val admissionNumber: String,
+    val classId: String,
+    val className: String,
+    val surahName: String,
+    val juzNumber: Int = 1,
+    val ayatRange: String = "1-10",
+    val durationSeconds: Int = 0,
+    val localAudioPath: String = "",
+    val notes: String = "",
+    val status: String = "SUBMITTED", // SUBMITTED, REVIEWED
+    val score: Double = 0.0,
+    val maxScore: Double = 10.0,
+    val rating: String = "GOOD",
+    val teacherFeedback: String = "",
+    val reviewedByName: String = "",
+    val submittedDate: String,
+    val submittedAt: Long = System.currentTimeMillis(),
+    val reviewedAt: Long = 0L
+)
+
+@Entity(tableName = "activity_logs")
+data class ActivityLogRecord(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val actorName: String,
+    val actorRole: String,
+    val actionType: String,
+    val targetEntity: String,
+    val details: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+enum class DailyPrayerSlot(
+    val key: String,
+    val displayName: String,
+    val urduName: String,
+    val shortBadge: String
+) {
+    FAJR("FAJR", "Fajr", "فجر", "F"),
+    DHUHR("DHUHR", "Dhuhr", "ظہر", "D"),
+    ASR("ASR", "Asr", "عصر", "A"),
+    MAGHRIB("MAGHRIB", "Maghrib", "مغرب", "M"),
+    ISHA("ISHA", "Isha", "عشاء", "I");
+
+    companion object {
+        fun fromKey(raw: String): DailyPrayerSlot? =
+            entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) }
+    }
+}
+
+@Entity(tableName = "student_prayer_checkins")
+data class StudentPrayerCheckIn(
+    @PrimaryKey val id: String, // Deterministic: spc_<studentId>_<YYYY-MM-DD>_<PRAYER_KEY>
+    val studentId: String,
+    val studentName: String,
+    val admissionNumber: String,
+    val classId: String,
+    val className: String,
+    val date: String, // YYYY-MM-DD
+    val prayerKey: String, // FAJR, DHUHR, ASR, MAGHRIB, ISHA
+    val status: String = "PRAYED",
+    val markedByUid: String = "",
+    val markedByName: String = "",
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+
 

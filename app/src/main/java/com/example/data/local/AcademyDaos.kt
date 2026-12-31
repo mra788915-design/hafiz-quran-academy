@@ -423,11 +423,26 @@ interface ScheduleDao {
     @Query("SELECT * FROM schedules WHERE classId = :classId ORDER BY dayOfWeek ASC")
     fun getScheduleByClassFlow(classId: String): Flow<List<ScheduleItem>>
 
-    @Query("SELECT * FROM schedules ORDER BY dayOfWeek ASC")
+    @Query("SELECT * FROM schedules ORDER BY dayOfWeek ASC, startTime ASC")
     fun getAllSchedulesFlow(): Flow<List<ScheduleItem>>
+
+    @Query("SELECT * FROM schedules ORDER BY dayOfWeek ASC, startTime ASC")
+    suspend fun getAllSchedules(): List<ScheduleItem>
+
+    @Query("SELECT * FROM schedules WHERE id = :id LIMIT 1")
+    suspend fun getScheduleById(id: String): ScheduleItem?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSchedule(schedule: ScheduleItem)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSchedules(schedules: List<ScheduleItem>)
+
+    @Update
+    suspend fun updateSchedule(schedule: ScheduleItem)
+
+    @Query("DELETE FROM schedules WHERE id = :id")
+    suspend fun deleteScheduleById(id: String)
 }
 
 @Dao
@@ -668,6 +683,27 @@ interface SyncCleanupDao {
 
     @Query("DELETE FROM ai_quiz_attempts")
     suspend fun clearAllAiQuizAttempts()
+
+    @Query("DELETE FROM courses")
+    suspend fun clearAllCourses()
+
+    @Query("DELETE FROM branches")
+    suspend fun clearAllBranches()
+
+    @Query("DELETE FROM teacher_attendance")
+    suspend fun clearAllTeacherAttendance()
+
+    @Query("DELETE FROM digital_homework")
+    suspend fun clearAllDigitalHomework()
+
+    @Query("DELETE FROM recitations")
+    suspend fun clearAllRecitations()
+
+    @Query("DELETE FROM activity_logs")
+    suspend fun clearAllActivityLogs()
+
+    @Query("DELETE FROM student_prayer_checkins")
+    suspend fun clearAllStudentPrayerCheckIns()
 }
 
 @Dao
@@ -729,3 +765,155 @@ interface PendingSyncDao {
     @Query("DELETE FROM pending_sync_ops")
     suspend fun clearAllPendingOps()
 }
+
+@Dao
+interface CourseDao {
+    @Query("SELECT * FROM courses ORDER BY name ASC")
+    fun getAllCoursesFlow(): Flow<List<AcademyCourse>>
+
+    @Query("SELECT * FROM courses ORDER BY name ASC")
+    suspend fun getAllCourses(): List<AcademyCourse>
+
+    @Query("SELECT * FROM courses WHERE id = :id LIMIT 1")
+    suspend fun getCourseById(id: String): AcademyCourse?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCourse(course: AcademyCourse)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCourses(courses: List<AcademyCourse>)
+
+    @Query("DELETE FROM courses WHERE id = :id")
+    suspend fun deleteCourseById(id: String)
+}
+
+@Dao
+interface BranchDao {
+    @Query("SELECT * FROM branches ORDER BY isMainBranch DESC, name ASC")
+    fun getAllBranchesFlow(): Flow<List<AcademyBranch>>
+
+    @Query("SELECT * FROM branches ORDER BY isMainBranch DESC, name ASC")
+    suspend fun getAllBranches(): List<AcademyBranch>
+
+    @Query("SELECT * FROM branches WHERE id = :id LIMIT 1")
+    suspend fun getBranchById(id: String): AcademyBranch?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBranch(branch: AcademyBranch)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBranches(branches: List<AcademyBranch>)
+
+    @Query("DELETE FROM branches WHERE id = :id")
+    suspend fun deleteBranchById(id: String)
+}
+
+@Dao
+interface TeacherAttendanceDao {
+    @Query("SELECT * FROM teacher_attendance ORDER BY date DESC, timestamp DESC")
+    fun getAllTeacherAttendanceFlow(): Flow<List<TeacherAttendanceRecord>>
+
+    @Query("SELECT * FROM teacher_attendance ORDER BY date DESC, timestamp DESC")
+    suspend fun getAllTeacherAttendance(): List<TeacherAttendanceRecord>
+
+    @Query("SELECT * FROM teacher_attendance WHERE date = :date AND teacherId = :teacherId LIMIT 1")
+    suspend fun getByTeacherAndDate(teacherId: String, date: String): TeacherAttendanceRecord?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRecord(record: TeacherAttendanceRecord)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRecords(records: List<TeacherAttendanceRecord>)
+
+    @Query("DELETE FROM teacher_attendance WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface DigitalHomeworkDao {
+    @Query("SELECT * FROM digital_homework ORDER BY createdAt DESC")
+    fun getAllHomeworkFlow(): Flow<List<DigitalHomework>>
+
+    @Query("SELECT * FROM digital_homework ORDER BY createdAt DESC")
+    suspend fun getAllHomework(): List<DigitalHomework>
+
+    @Query("SELECT * FROM digital_homework WHERE id = :id LIMIT 1")
+    suspend fun getHomeworkById(id: String): DigitalHomework?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertHomework(hw: DigitalHomework)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertHomeworkList(items: List<DigitalHomework>)
+
+    @Query("DELETE FROM digital_homework WHERE id = :id")
+    suspend fun deleteHomeworkById(id: String)
+}
+
+@Dao
+interface RecitationSubmissionDao {
+    @Query("SELECT * FROM recitations ORDER BY submittedAt DESC")
+    fun getAllRecitationsFlow(): Flow<List<QuranRecitationSubmission>>
+
+    @Query("SELECT * FROM recitations ORDER BY submittedAt DESC")
+    suspend fun getAllRecitations(): List<QuranRecitationSubmission>
+
+    @Query("SELECT * FROM recitations WHERE id = :id LIMIT 1")
+    suspend fun getRecitationById(id: String): QuranRecitationSubmission?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRecitation(item: QuranRecitationSubmission)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRecitations(items: List<QuranRecitationSubmission>)
+
+    @Query("DELETE FROM recitations WHERE id = :id")
+    suspend fun deleteRecitationById(id: String)
+}
+
+@Dao
+interface ActivityLogDao {
+    @Query("SELECT * FROM activity_logs ORDER BY timestamp DESC LIMIT 250")
+    fun getAllLogsFlow(): Flow<List<ActivityLogRecord>>
+
+    @Query("SELECT * FROM activity_logs ORDER BY timestamp DESC LIMIT 250")
+    suspend fun getAllLogs(): List<ActivityLogRecord>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLog(log: ActivityLogRecord)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLogs(logs: List<ActivityLogRecord>)
+
+    @Query("DELETE FROM activity_logs WHERE id = :id")
+    suspend fun deleteLogById(id: String)
+}
+
+@Dao
+interface StudentPrayerCheckInDao {
+    @Query("SELECT * FROM student_prayer_checkins ORDER BY date DESC, timestamp DESC")
+    fun getAllCheckInsFlow(): Flow<List<StudentPrayerCheckIn>>
+
+    @Query("SELECT * FROM student_prayer_checkins ORDER BY date DESC, timestamp DESC")
+    suspend fun getAllCheckIns(): List<StudentPrayerCheckIn>
+
+    @Query("SELECT * FROM student_prayer_checkins WHERE studentId = :studentId ORDER BY date DESC, timestamp DESC")
+    fun getCheckInsByStudentFlow(studentId: String): Flow<List<StudentPrayerCheckIn>>
+
+    @Query("SELECT * FROM student_prayer_checkins WHERE id = :id LIMIT 1")
+    suspend fun getCheckInById(id: String): StudentPrayerCheckIn?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCheckInIgnore(item: StudentPrayerCheckIn): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCheckIns(items: List<StudentPrayerCheckIn>)
+
+    @Query("DELETE FROM student_prayer_checkins WHERE studentId = :studentId")
+    suspend fun deleteByStudentId(studentId: String)
+
+    @Query("DELETE FROM student_prayer_checkins WHERE classId = :classId")
+    suspend fun deleteByClassId(classId: String)
+}
+
+

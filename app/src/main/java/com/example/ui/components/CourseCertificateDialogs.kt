@@ -39,6 +39,11 @@ import java.util.Locale
 @Composable
 fun IssueCourseCertificateDialog(
     student: Student,
+    initialCertificateType: String = if (student.quranLevel.contains("Hifz", ignoreCase = true) || student.completedCourse.contains("Hifz", ignoreCase = true)) {
+        "Quran Hifaz"
+    } else {
+        "Course Completion"
+    },
     onDismiss: () -> Unit,
     onConfirmIssue: (
         completedCourse: String,
@@ -47,7 +52,17 @@ fun IssueCourseCertificateDialog(
         finalGrade: String,
         teacherNameOverride: String,
         certificateRemarks: String
-    ) -> Unit
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onConfirmIssueDetailed: ((
+        completedCourse: String,
+        completionDate: String,
+        certificateNumber: String,
+        finalGrade: String,
+        teacherNameOverride: String,
+        certificateRemarks: String,
+        certificateType: String,
+        fromDate: String
+    ) -> Unit)? = null
 ) {
     val defaultCourse = remember(student) {
         student.completedCourse.ifBlank {
@@ -60,7 +75,13 @@ fun IssueCourseCertificateDialog(
         }
     }
 
+    var certificateType by remember { mutableStateOf(initialCertificateType) }
     var completedCourse by remember { mutableStateOf(defaultCourse) }
+    var fromDate by remember {
+        mutableStateOf(
+            student.hifazStartDate.ifBlank { student.admissionDate }
+        )
+    }
     var completionDate by remember {
         mutableStateOf(
             student.completionDate.ifBlank {
@@ -85,6 +106,7 @@ fun IssueCourseCertificateDialog(
         )
     }
 
+    val certificateTypes = listOf("Course Completion", "Quran Hifaz")
     val presetCourses = listOf(
         "Hifz-ul-Quran Al-Kareem (Complete 30 Juz)",
         "Nazra Quran Majeed with Tajweed",
@@ -126,7 +148,7 @@ fun IssueCourseCertificateDialog(
                     )
                     Column {
                         Text(
-                            text = "Issue Course Completion Sanad",
+                            text = "Issue Sanad / Certificate",
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
@@ -138,6 +160,29 @@ fun IssueCourseCertificateDialog(
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "Certificate Type:",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    certificateTypes.forEach { typeOpt ->
+                        FilterChip(
+                            selected = certificateType == typeOpt,
+                            onClick = {
+                                certificateType = typeOpt
+                                if (typeOpt == "Quran Hifaz" && !completedCourse.contains("Hifz", ignoreCase = true)) {
+                                    completedCourse = "Hifz-ul-Quran Al-Kareem (Complete 30 Juz)"
+                                }
+                            },
+                            label = { Text(typeOpt) },
+                            modifier = Modifier.testTag("cert_type_${typeOpt.lowercase().replace(" ", "_")}")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
                     text = "Select or Customize Completed Course:",
@@ -187,24 +232,36 @@ fun IssueCourseCertificateDialog(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
+                        value = fromDate,
+                        onValueChange = { fromDate = it },
+                        label = { Text("From Date") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("certificate_from_date_input")
+                    )
+                    OutlinedTextField(
                         value = completionDate,
                         onValueChange = { completionDate = it },
-                        label = { Text("Completion Date") },
+                        label = { Text("To / Completion Date") },
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("certificate_date_input")
                     )
-                    OutlinedTextField(
-                        value = certificateNumber,
-                        onValueChange = { certificateNumber = it },
-                        label = { Text("Sanad Serial #") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("certificate_serial_input")
-                    )
                 }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = certificateNumber,
+                    onValueChange = { certificateNumber = it },
+                    label = { Text("Sanad Serial #") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("certificate_serial_input")
+                )
 
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -237,14 +294,27 @@ fun IssueCourseCertificateDialog(
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
-                            onConfirmIssue(
-                                completedCourse.trim(),
-                                completionDate.trim(),
-                                certificateNumber.trim(),
-                                finalGrade.trim(),
-                                teacherName.trim(),
-                                remarks.trim()
-                            )
+                            if (onConfirmIssueDetailed != null) {
+                                onConfirmIssueDetailed(
+                                    completedCourse.trim(),
+                                    completionDate.trim(),
+                                    certificateNumber.trim(),
+                                    finalGrade.trim(),
+                                    teacherName.trim(),
+                                    remarks.trim(),
+                                    certificateType,
+                                    fromDate.trim()
+                                )
+                            } else {
+                                onConfirmIssue(
+                                    completedCourse.trim(),
+                                    completionDate.trim(),
+                                    certificateNumber.trim(),
+                                    finalGrade.trim(),
+                                    teacherName.trim(),
+                                    remarks.trim()
+                                )
+                            }
                         },
                         enabled = completedCourse.isNotBlank(),
                         modifier = Modifier.testTag("confirm_issue_certificate_btn")
@@ -263,10 +333,20 @@ fun IssueCourseCertificateDialog(
 fun CertificatePreviewAndPrintDialog(
     student: Student,
     settings: AcademySettings = AcademySettings(),
+    certificateType: String = if (student.completedCourse.contains("Hifz", ignoreCase = true) ||
+        student.quranLevel.contains("Hifz", ignoreCase = true)
+    ) {
+        "Quran Hifaz"
+    } else {
+        "Course Completion"
+    },
+    fromDate: String = student.hifazStartDate.ifBlank { student.admissionDate },
     onEditDetails: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    var activeType by remember(student.id, certificateType) { mutableStateOf(certificateType) }
+    var activeFromDate by remember(student.id, fromDate) { mutableStateOf(fromDate) }
     val previewBitmap = remember(
         student.id,
         student.fullName,
@@ -276,9 +356,20 @@ fun CertificatePreviewAndPrintDialog(
         student.certificateNumber,
         student.finalGrade,
         student.teacherName,
-        student.certificateRemarks
+        student.certificateRemarks,
+        settings.academyName,
+        settings.logoFilePath,
+        activeType,
+        activeFromDate
     ) {
-        CertificatePrintHelper.renderCertificateBitmap(student, settings, scale = 2f, context = context)
+        CertificatePrintHelper.renderCertificateBitmap(
+            student = student,
+            settings = settings,
+            scale = 2f,
+            context = context,
+            certificateType = activeType,
+            fromDate = activeFromDate
+        )
     }
 
     Dialog(
@@ -330,12 +421,24 @@ fun CertificatePreviewAndPrintDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Course Completion", "Quran Hifaz").forEach { typeOpt ->
+                        FilterChip(
+                            selected = activeType == typeOpt,
+                            onClick = { activeType = typeOpt },
+                            label = { Text(typeOpt) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // Crisp A4 Landscape Preview Card
                 Image(
                     bitmap = previewBitmap.asImageBitmap(),
-                    contentDescription = "Course Completion Certificate for ${student.fullName}",
+                    contentDescription = "$activeType Certificate for ${student.fullName}",
                     contentScale = ContentScale.FillWidth,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -348,7 +451,13 @@ fun CertificatePreviewAndPrintDialog(
 
                 Button(
                     onClick = {
-                        CertificatePrintHelper.printCertificate(context, student, settings)
+                        CertificatePrintHelper.printCertificate(
+                            context = context,
+                            student = student,
+                            settings = settings,
+                            certificateType = activeType,
+                            fromDate = activeFromDate
+                        )
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -376,7 +485,13 @@ fun CertificatePreviewAndPrintDialog(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            CertificatePrintHelper.shareCertificatePdf(context, student, settings)
+                            CertificatePrintHelper.shareCertificatePdf(
+                                context = context,
+                                student = student,
+                                settings = settings,
+                                certificateType = activeType,
+                                fromDate = activeFromDate
+                            )
                         },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
@@ -462,7 +577,7 @@ fun ChangeOrResetAdminCredentialsDialog(
                             text = if (isRecoveryMode) {
                                 "Verified Academy Owner (${googleEmail ?: "Google Account"})"
                             } else {
-                                "First-time default: admin / Admin@123 • Apni marzi se tabdeel karein"
+                                "Choose a strong Admin username and password for your academy portal"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -471,26 +586,6 @@ fun ChangeOrResetAdminCredentialsDialog(
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
-
-                AssistChip(
-                    onClick = {
-                        newUsername = "admin"
-                        newPassword = "Admin@123"
-                        confirmPassword = "Admin@123"
-                        errorMsg = null
-                    },
-                    label = { Text("Fill Default (admin / Admin@123)") },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Default.Restore,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    modifier = Modifier.testTag("fill_default_admin_chip")
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
 
                 OutlinedTextField(
                     value = newUsername,

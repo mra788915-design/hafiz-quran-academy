@@ -24,40 +24,59 @@ enum class QuranQari(
     val displayName: String,
     val shortLabel: String,
     val styleBadge: String,
-    val everyAyahFolder: String
+    val everyAyahFolder: String,
+    val fallbackEveryAyahFolder: String? = null
 ) {
     ALAFASY(
         id = "alafasy",
-        displayName = "Qari Mishary Alafasy",
+        displayName = "Sheikh Mishary Rashid Alafasy",
         shortLabel = "Alafasy",
         styleBadge = "Murattal",
         everyAyahFolder = "Alafasy_128kbps"
     ),
+    AL_SUDAIS(
+        id = "al_sudais",
+        displayName = "Sheikh Abdur-Rahman Al-Sudais",
+        shortLabel = "Al-Sudais",
+        styleBadge = "Haramain",
+        everyAyahFolder = "Abdurrahmaan_As-Sudais_192kbps",
+        fallbackEveryAyahFolder = "Abdurrahmaan_As-Sudais_64kbps"
+    ),
+    MAHER_AL_MUAIQLY(
+        id = "maher_al_muaiqly",
+        displayName = "Sheikh Maher Al-Muaiqly",
+        shortLabel = "Al-Muaiqly",
+        styleBadge = "Makkah",
+        everyAyahFolder = "MaherAlMuaiqly128kbps",
+        fallbackEveryAyahFolder = "Maher_Al_Muaiqly_64kbps"
+    ),
     HUSARY_MUALLIM(
         id = "husary_muallim",
-        displayName = "Qari Al-Husary (Muallim)",
+        displayName = "Sheikh Mahmoud Al-Husary",
         shortLabel = "Al-Husary",
         styleBadge = "Tajweed",
-        everyAyahFolder = "Husary_Muallim_128kbps"
+        everyAyahFolder = "Husary_Muallim_128kbps",
+        fallbackEveryAyahFolder = "Husary_128kbps"
     ),
     ABDUL_BASIT(
         id = "abdul_basit",
-        displayName = "Qari Abdul Basit",
+        displayName = "Sheikh Abdul Basit Abdul Samad",
         shortLabel = "Abdul Basit",
         styleBadge = "Murattal",
-        everyAyahFolder = "Abdul_Basit_Murattal_192kbps"
-    ),
-    MINSHAWI(
-        id = "minshawi",
-        displayName = "Qari Al-Minshawi",
-        shortLabel = "Minshawi",
-        styleBadge = "Qirat",
-        everyAyahFolder = "Minshawy_Murattal_128kbps"
+        everyAyahFolder = "Abdul_Basit_Murattal_192kbps",
+        fallbackEveryAyahFolder = "Abdul_Basit_Murattal_64kbps"
     );
 
     companion object {
-        fun fromId(id: String?): QuranQari =
-            entries.firstOrNull { it.id == id } ?: ALAFASY
+        fun fromId(id: String?): QuranQari {
+            val clean = id?.trim()?.lowercase(Locale.US).orEmpty()
+            return when (clean) {
+                "minshawi" -> ABDUL_BASIT
+                "sudais", "as_sudais" -> AL_SUDAIS
+                "maher", "muaiqly" -> MAHER_AL_MUAIQLY
+                else -> entries.firstOrNull { it.id == clean } ?: ALAFASY
+            }
+        }
     }
 }
 
@@ -108,6 +127,7 @@ class ArabicWordReciter(
     private val scope: CoroutineScope
 ) {
     private val appContext = context.applicationContext
+    private val settingsManager = com.example.ui.components.AppSettingsManager.getInstance(appContext)
     private val prefs = appContext.getSharedPreferences("quran_audio_prefs", Context.MODE_PRIVATE)
     private val audioCacheDir = File(appContext.cacheDir, "qari_audio_cache").apply { mkdirs() }
 
@@ -123,7 +143,7 @@ class ArabicWordReciter(
         private set
     var ttsUnavailable by mutableStateOf(false)
         private set
-    var selectedQari by mutableStateOf(QuranQari.fromId(prefs.getString("selected_qari", null)))
+    var selectedQari by mutableStateOf(QuranQari.fromId(settingsManager.selectedQuranQariId.value))
         private set
     var activeWordKey by mutableStateOf<String?>(null)
         private set
@@ -211,11 +231,47 @@ class ArabicWordReciter(
                 isReady = false
             }
         }
+        scope.launch {
+            settingsManager.selectedQuranQariId.collect { qariId ->
+                val resolved = QuranQari.fromId(qariId)
+                if (selectedQari != resolved) {
+                    selectedQari = resolved
+                }
+            }
+        }
     }
 
     fun selectQari(qari: QuranQari) {
         selectedQari = qari
         prefs.edit().putString("selected_qari", qari.id).apply()
+        settingsManager.setSelectedQuranQari(qari.id)
+    }
+
+    fun previewSelectedQari() {
+        playAyahQirat(
+            surahNumber = 1,
+            ayahNumber = 1,
+            ayahKey = "settings_preview_1_1",
+            fallbackArabicText = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ"
+        )
+    }
+
+    private suspend fun playAyahFromQariWithFallback(
+        qari: QuranQari,
+        surahNumber: Int,
+        ayahNumber: Int
+    ): Boolean {
+        val primaryUrl = buildEveryAyahUrl(qari, surahNumber, ayahNumber)
+        val primaryKey = "${qari.id}_${surahNumber.pad3()}${ayahNumber.pad3()}"
+        if (playMp3Blocking(primaryUrl, primaryKey)) return true
+
+        val fallbackFolder = qari.fallbackEveryAyahFolder
+        if (!fallbackFolder.isNullOrBlank()) {
+            val fallbackUrl = buildEveryAyahUrlForFolder(fallbackFolder, surahNumber, ayahNumber)
+            val fallbackKey = "${qari.id}_fb_${surahNumber.pad3()}${ayahNumber.pad3()}"
+            if (playMp3Blocking(fallbackUrl, fallbackKey)) return true
+        }
+        return false
     }
 
     fun playAyahQirat(
@@ -233,9 +289,7 @@ class ArabicWordReciter(
         activeAyahKey = ayahKey
         playbackJob = scope.launch {
             try {
-                val url = buildEveryAyahUrl(qari, surahNumber, ayahNumber)
-                val cacheKey = "${qari.id}_${surahNumber.pad3()}${ayahNumber.pad3()}"
-                val played = playMp3Blocking(url, cacheKey)
+                val played = playAyahFromQariWithFallback(qari, surahNumber, ayahNumber)
                 if (!played && fallbackArabicText.isNotBlank() && isActive) {
                     speakFullTextWithMaleAudio(fallbackArabicText, ayahKey)
                 }
@@ -281,9 +335,7 @@ class ArabicWordReciter(
                         }
                     }
 
-                    val url = buildEveryAyahUrl(qari, ayah.surahNumber, ayah.numberInSurah)
-                    val cacheKey = "${qari.id}_${ayah.surahNumber.pad3()}${ayah.numberInSurah.pad3()}"
-                    val played = playMp3Blocking(url, cacheKey)
+                    val played = playAyahFromQariWithFallback(qari, ayah.surahNumber, ayah.numberInSurah)
                     if (!played) {
                         if (ayah.arabicText.isNotBlank() && isActive) {
                             speakFullTextWithMaleAudio(ayah.arabicText, ayahKey)
@@ -699,7 +751,10 @@ class ArabicWordReciter(
         private fun Int.pad3(): String = toString().padStart(3, '0')
 
         fun buildEveryAyahUrl(qari: QuranQari, surahNumber: Int, ayahNumber: Int): String =
-            "https://everyayah.com/data/${qari.everyAyahFolder}/${surahNumber.pad3()}${ayahNumber.pad3()}.mp3"
+            buildEveryAyahUrlForFolder(qari.everyAyahFolder, surahNumber, ayahNumber)
+
+        fun buildEveryAyahUrlForFolder(folder: String, surahNumber: Int, ayahNumber: Int): String =
+            "https://everyayah.com/data/$folder/${surahNumber.pad3()}${ayahNumber.pad3()}.mp3"
 
         fun buildWbwUrl(surahNumber: Int, ayahNumber: Int, wordIndex1Based: Int): String =
             "https://audio.qurancdn.com/wbw/${surahNumber.pad3()}_${ayahNumber.pad3()}_${wordIndex1Based.pad3()}.mp3"
@@ -739,7 +794,7 @@ class ArabicWordReciter(
             return chunks
         }
 
-        private fun selectBestMaleArabicVoice(engine: TextToSpeech): Pair<Voice?, Boolean> {
+        internal fun selectBestMaleArabicVoice(engine: TextToSpeech): Pair<Voice?, Boolean> {
             val voices = runCatching { engine.voices }.getOrNull().orEmpty()
             val arabicVoices = voices.filter { v ->
                 v.locale?.language?.equals("ar", ignoreCase = true) == true

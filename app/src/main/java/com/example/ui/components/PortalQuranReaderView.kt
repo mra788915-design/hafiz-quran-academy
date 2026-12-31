@@ -10,6 +10,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -28,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.live.ALL_QURAN_PARAS
 import com.example.live.ALL_QURAN_SURAHS
 import com.example.live.QuranAyahItem
@@ -40,6 +44,7 @@ import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.JameelNooriNastaleeqFontFamily
 import com.example.ui.theme.QuranArabicFontFamily
+import com.example.ui.theme.formatBilingualUrduText
 import com.example.ui.theme.formatQuranAyahWithNumber
 import com.example.util.ArabicWordReciter
 import com.example.util.rememberArabicWordReciter
@@ -55,11 +60,17 @@ fun PortalQuranReaderView(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = remember(context) { QuranRepository(context.applicationContext) }
+    val settings = remember(context) { AppSettingsManager.getInstance(context) }
+    val lastReadSurahNum by settings.lastReadSurahNumber.collectAsStateWithLifecycle()
+    val lastReadSurahName by settings.lastReadSurahName.collectAsStateWithLifecycle()
+    val lastReadAyahNum by settings.lastReadAyahNumber.collectAsStateWithLifecycle()
+    val bookmarkedKeys by settings.bookmarkedAyahKeys.collectAsStateWithLifecycle()
 
     var browseByPara by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedSurah by remember { mutableStateOf<QuranSurahInfo?>(null) }
     var selectedPara by remember { mutableStateOf<QuranParaInfo?>(null) }
+    var showBookmarkedOnly by remember { mutableStateOf(false) }
 
     var ayahs by remember { mutableStateOf<List<QuranAyahItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
@@ -69,6 +80,8 @@ fun PortalQuranReaderView(
         reciter.stop()
         selectedPara = null
         selectedSurah = surah
+        showBookmarkedOnly = false
+        settings.saveLastReadQuranPosition(surah.number, surah.englishName, 1)
         isLoading = true
         loadError = null
         scope.launch {
@@ -201,10 +214,30 @@ fun PortalQuranReaderView(
                 }
             }
 
-            QuranQariSelectorStrip(
-                reciter = reciter,
-                darkSurface = false
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuranQariSelectorStrip(
+                    reciter = reciter,
+                    darkSurface = false,
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = showBookmarkedOnly,
+                    onClick = { showBookmarkedOnly = !showBookmarkedOnly },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (showBookmarkedOnly) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = "Filter Bookmarks",
+                            modifier = Modifier.size(15.dp)
+                        )
+                    },
+                    label = { Text("Saved", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
+                    modifier = Modifier.testTag("portal_quran_bookmarks_filter")
+                )
+            }
 
             when {
                 isLoading -> {
@@ -248,12 +281,16 @@ fun PortalQuranReaderView(
                 }
 
                 else -> {
+                    val displayedAyahs = remember(ayahs, showBookmarkedOnly, bookmarkedKeys) {
+                        if (!showBookmarkedOnly) ayahs
+                        else ayahs.filter { "${it.surahNumber}_${it.numberInSurah}" in bookmarkedKeys }
+                    }
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(bottom = 18.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        if (activeSurah != null && activeSurah.number != 9 && activeSurah.number != 1) {
+                        if (!showBookmarkedOnly && activeSurah != null && activeSurah.number != 9 && activeSurah.number != 1) {
                             item(key = "bismillah") {
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
@@ -266,8 +303,9 @@ fun PortalQuranReaderView(
                                         style = MaterialTheme.typography.headlineSmall.copy(
                                             fontFamily = QuranArabicFontFamily,
                                             fontWeight = FontWeight.Normal,
+                                            letterSpacing = 0.sp,
                                             fontSize = (arabicFontSizeSp + 2).sp,
-                                            lineHeight = ((arabicFontSizeSp + 2) * 1.85f).sp,
+                                            lineHeight = ((arabicFontSizeSp + 2) * 1.88f).sp,
                                             textAlign = TextAlign.Center
                                         ),
                                         color = GoldChampagne,
@@ -279,15 +317,43 @@ fun PortalQuranReaderView(
                             }
                         }
 
+                        if (showBookmarkedOnly && displayedAyahs.isEmpty()) {
+                            item(key = "empty_bookmarks") {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "No bookmarked Ayahs in this view yet. Tap the bookmark icon on any Ayah to save it.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(16.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         items(
-                            items = ayahs,
+                            items = displayedAyahs,
                             key = { "${it.surahNumber}_${it.numberInSurah}" }
                         ) { ayah ->
+                            val bmKey = "${ayah.surahNumber}_${ayah.numberInSurah}"
                             PortalQuranAyahCard(
                                 ayah = ayah,
                                 translationMode = translationMode,
                                 arabicFontSizeSp = arabicFontSizeSp,
                                 showSurahBadge = activePara != null,
+                                isBookmarked = bmKey in bookmarkedKeys,
+                                onToggleBookmark = {
+                                    settings.toggleAyahBookmark(ayah.surahNumber, ayah.numberInSurah)
+                                    settings.saveLastReadQuranPosition(
+                                        ayah.surahNumber,
+                                        ayah.surahName.ifBlank { activeSurah?.englishName ?: "Surah ${ayah.surahNumber}" },
+                                        ayah.numberInSurah
+                                    )
+                                },
                                 reciter = reciter
                             )
                         }
@@ -320,6 +386,69 @@ fun PortalQuranReaderView(
     }
 
     Column(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val resumeSurah = remember(lastReadSurahNum) {
+            ALL_QURAN_SURAHS.firstOrNull { it.number == lastReadSurahNum }
+        }
+        if (resumeSurah != null) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = EmeraldDeep,
+                border = BorderStroke(1.dp, GoldChampagne.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { openSurah(resumeSurah) }
+                    .testTag("portal_quran_resume_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = "Resume Reading",
+                            tint = GoldChampagne,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column {
+                            Text(
+                                text = formatBilingualUrduText("آخری تلاوت جاری رکھیں • Resume Reading", urduSizeMultiplier = 1.2f),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 22.sp
+                                ),
+                                color = GoldChampagne
+                            )
+                            Text(
+                                text = "${lastReadSurahName.ifBlank { resumeSurah.englishName }} • Ayah $lastReadAyahNum",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = GoldChampagne
+                    ) {
+                        Text(
+                            text = "Continue",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = EmeraldDeep,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -415,7 +544,8 @@ fun PortalQuranReaderView(
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = QuranArabicFontFamily,
                                     fontSize = 21.sp,
-                                    fontWeight = FontWeight.Normal
+                                    fontWeight = FontWeight.Normal,
+                                    letterSpacing = 0.sp
                                 ),
                                 color = EmeraldPrimary
                             )
@@ -474,7 +604,8 @@ fun PortalQuranReaderView(
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = QuranArabicFontFamily,
                                     fontSize = 21.sp,
-                                    fontWeight = FontWeight.Normal
+                                    fontWeight = FontWeight.Normal,
+                                    letterSpacing = 0.sp
                                 ),
                                 color = EmeraldPrimary
                             )
@@ -492,6 +623,8 @@ private fun PortalQuranAyahCard(
     translationMode: TranslationMode,
     arabicFontSizeSp: Int,
     showSurahBadge: Boolean,
+    isBookmarked: Boolean,
+    onToggleBookmark: () -> Unit,
     reciter: ArabicWordReciter
 ) {
     val ayahKey = "portal_ayah_${ayah.surahNumber}_${ayah.numberInSurah}"
@@ -508,24 +641,43 @@ private fun PortalQuranAyahCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = if (isAyahPlaying) GoldChampagne.copy(alpha = 0.25f) else EmeraldPrimary.copy(alpha = 0.12f)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isAyahPlaying) GoldChampagne.copy(alpha = 0.25f) else EmeraldPrimary.copy(alpha = 0.12f)
                 ) {
-                    Icon(Icons.Default.MenuBook, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(13.dp))
-                    Text(
-                        text = if (showSurahBadge && ayah.surahName.isNotBlank()) {
-                            "${ayah.surahName} • Ayah ${ayah.numberInSurah}"
-                        } else {
-                            "Ayah ${ayah.numberInSurah}"
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = EmeraldDeep
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.MenuBook, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = if (showSurahBadge && ayah.surahName.isNotBlank()) {
+                                "${ayah.surahName} • Ayah ${ayah.numberInSurah}"
+                            } else {
+                                "Ayah ${ayah.numberInSurah}"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = EmeraldDeep
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onToggleBookmark,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("bookmark_ayah_${ayah.surahNumber}_${ayah.numberInSurah}")
+                ) {
+                    Icon(
+                        imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        contentDescription = if (isBookmarked) "Remove Ayah Bookmark" else "Bookmark Ayah",
+                        tint = if (isBookmarked) GoldChampagne else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

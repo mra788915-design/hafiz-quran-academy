@@ -1,31 +1,55 @@
 package com.example.ui.admin
 
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.example.data.models.AcademyBranch
 import com.example.data.models.AcademyClass
+import com.example.data.models.AcademySettings
+import com.example.data.models.AttendanceRecord
+import com.example.data.models.AttendanceStatus
+import com.example.data.models.ExamMarkRecord
+import com.example.data.models.FeeChallan
+import com.example.data.models.QuranProgressRecord
 import com.example.data.models.Student
 import com.example.data.models.StudentStatus
 import com.example.data.models.Teacher
+import com.example.data.models.UserAccount
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.StudentDigitalIdCardDialog
 import com.example.ui.theme.LocalIsDarkTheme
@@ -37,20 +61,36 @@ import com.example.ui.theme.adaptiveSuccessBg
 import com.example.ui.theme.adaptiveSuccessFg
 import com.example.ui.theme.adaptiveWarningBg
 import com.example.ui.theme.adaptiveWarningFg
+import com.example.util.ChallanPdfGenerator
+import com.example.util.ParentCredentialMessenger
+import java.io.File
+import java.io.FileOutputStream
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 @Composable
 fun StudentProfileDialog(
     student: Student,
+    attendanceRecords: List<AttendanceRecord> = emptyList(),
+    progressRecords: List<QuranProgressRecord> = emptyList(),
+    challans: List<FeeChallan> = emptyList(),
+    examMarks: List<ExamMarkRecord> = emptyList(),
+    settings: AcademySettings = AcademySettings(),
+    linkedParentAccount: UserAccount? = null,
     onDismiss: () -> Unit,
     onEditRequest: () -> Unit,
     onIssueOrViewCertificate: () -> Unit = {},
     onStatusChange: (StudentStatus) -> Unit
 ) {
+    val context = LocalContext.current
     val formatter = remember { NumberFormat.getNumberInstance(Locale.US) }
     var showWithdrawConfirm by remember { mutableStateOf(false) }
     var showDigitalIdCard by remember { mutableStateOf(false) }
+    var selectedHistoryTab by remember { mutableIntStateOf(0) }
+    val historyTabs = listOf("Overview", "Attendance", "Quran/Hifaz", "Fees", "Exams & Sanad")
 
     if (showDigitalIdCard) {
         StudentDigitalIdCardDialog(
@@ -138,37 +178,96 @@ fun StudentProfileDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-                HorizontalDivider()
+                Spacer(modifier = Modifier.height(12.dp))
+                ScrollableTabRow(selectedTabIndex = selectedHistoryTab, edgePadding = 0.dp) {
+                    historyTabs.forEachIndexed { idx, title ->
+                        Tab(
+                            selected = selectedHistoryTab == idx,
+                            onClick = { selectedHistoryTab = idx },
+                            text = { Text(title, maxLines = 1) }
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(12.dp))
 
-                ProfileFieldRow("Father/Guardian:", student.guardianName)
-                ProfileFieldRow("Contact Phone:", student.contactNumber)
-                if (student.alternateContact.isNotBlank()) {
-                    ProfileFieldRow("Alternate Phone:", student.alternateContact)
-                }
-                ProfileFieldRow("Class / Halaqah:", student.className)
-                ProfileFieldRow("Assigned Teacher:", student.teacherName.ifBlank { "Not assigned" })
-                ProfileFieldRow("Quran Level:", student.quranLevel)
-                ProfileFieldRow("Monthly Tuition:", "Rs. ${formatter.format(student.monthlyFee)}")
-                ProfileFieldRow("Fee Category:", student.feeCategory)
-                ProfileFieldRow("Fee Sabilillah (FS):", if (student.isFsEligible) "Eligible (${student.fsStatus})" else "Regular")
-                ProfileFieldRow("Residential Address:", student.address.ifBlank { "Main Academy Campus" })
-                ProfileFieldRow("Admission Date:", student.admissionDate)
-                if (student.status == StudentStatus.COMPLETED || student.certificateNumber.isNotBlank()) {
-                    ProfileFieldRow("Completed Course:", student.completedCourse.ifBlank { student.quranLevel })
-                    ProfileFieldRow("Sanad Serial #:", student.certificateNumber.ifBlank { "Issued" })
-                    ProfileFieldRow("Final Grade:", student.finalGrade.ifBlank { "Mumtaz" })
-                    ProfileFieldRow("Completion Date:", student.completionDate.ifBlank { "-" })
-                }
-
-                if (student.notes.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Notes: ${student.notes}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                when (selectedHistoryTab) {
+                    0 -> {
+                        ProfileFieldRow("Father/Guardian:", student.guardianName)
+                        ProfileFieldRow("Contact Phone:", student.contactNumber)
+                        if (student.alternateContact.isNotBlank()) {
+                            ProfileFieldRow("Alternate Phone:", student.alternateContact)
+                        }
+                        ProfileFieldRow("Branch / Campus:", student.branchName.ifBlank { "Main Campus" })
+                        ProfileFieldRow("Class / Halaqah:", student.className)
+                        ProfileFieldRow("Assigned Teacher:", student.teacherName.ifBlank { "Not assigned" })
+                        ProfileFieldRow("Quran Level:", student.quranLevel)
+                        ProfileFieldRow("Monthly Tuition:", "Rs. ${formatter.format(student.monthlyFee)}")
+                        ProfileFieldRow("Fee Category:", student.feeCategory)
+                        ProfileFieldRow("Fee Sabilillah (FS):", if (student.isFsEligible) "Eligible (${student.fsStatus})" else "Regular")
+                        ProfileFieldRow("Residential Address:", student.address.ifBlank { "Main Academy Campus" })
+                        ProfileFieldRow("Admission Date:", student.admissionDate)
+                        if (student.notes.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Notes: ${student.notes}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    1 -> {
+                        val presentCnt = attendanceRecords.count { it.status == AttendanceStatus.PRESENT }
+                        val absentCnt = attendanceRecords.count { it.status == AttendanceStatus.ABSENT }
+                        val leaveCnt = attendanceRecords.count { it.status == AttendanceStatus.LEAVE }
+                        ProfileFieldRow("Total Marked Days:", "${attendanceRecords.size}")
+                        ProfileFieldRow("Present:", "$presentCnt")
+                        ProfileFieldRow("Absent:", "$absentCnt")
+                        ProfileFieldRow("Leave:", "$leaveCnt")
+                        Spacer(modifier = Modifier.height(6.dp))
+                        attendanceRecords.take(8).forEach { rec ->
+                            ProfileFieldRow(rec.date, rec.status.name)
+                        }
+                    }
+                    2 -> {
+                        val completedParas = student.completedParasCsv.split(",").count { it.trim().isNotBlank() }
+                        ProfileFieldRow("Completed Paras:", "$completedParas / 30")
+                        if (student.hifazStartDate.isNotBlank()) {
+                            ProfileFieldRow("Hifaz Start Date:", student.hifazStartDate)
+                        }
+                        if (student.hifazCompletionDate.isNotBlank()) {
+                            ProfileFieldRow("Hifaz Completion:", student.hifazCompletionDate)
+                        }
+                        ProfileFieldRow("Total Daily Logs:", "${progressRecords.size}")
+                        Spacer(modifier = Modifier.height(6.dp))
+                        progressRecords.take(6).forEach { p ->
+                            ProfileFieldRow("${p.date} • J${p.juzNumber}", "${p.surahName} (${p.sabaqAyatStart}-${p.sabaqAyatEnd})")
+                        }
+                    }
+                    3 -> {
+                        val billed = challans.sumOf { it.totalPayable }
+                        val paid = challans.sumOf { it.amountPaid }
+                        val due = challans.sumOf { it.remainingBalance }
+                        ProfileFieldRow("Total Billed:", "Rs. ${formatter.format(billed)}")
+                        ProfileFieldRow("Total Paid:", "Rs. ${formatter.format(paid)}")
+                        ProfileFieldRow("Remaining Due:", "Rs. ${formatter.format(due)}")
+                        Spacer(modifier = Modifier.height(6.dp))
+                        challans.take(6).forEach { ch ->
+                            ProfileFieldRow("${ch.billingMonth} ${ch.billingYear}", "${ch.status.name} (Rs. ${ch.totalPayable.toInt()})")
+                        }
+                    }
+                    else -> {
+                        ProfileFieldRow("Exams Recorded:", "${examMarks.size}")
+                        examMarks.take(6).forEach { m ->
+                            ProfileFieldRow(m.examTitle, if (m.isAbsent) "Absent" else "${m.obtainedMarks.toInt()}/${m.totalMarks.toInt()} (${m.grade})")
+                        }
+                        if (student.status == StudentStatus.COMPLETED || student.certificateNumber.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            ProfileFieldRow("Completed Course:", student.completedCourse.ifBlank { student.quranLevel })
+                            ProfileFieldRow("Sanad Serial #:", student.certificateNumber.ifBlank { "Issued" })
+                            ProfileFieldRow("Final Grade:", student.finalGrade.ifBlank { "Mumtaz" })
+                            ProfileFieldRow("Completion Date:", student.completionDate.ifBlank { "-" })
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -198,15 +297,45 @@ fun StudentProfileDialog(
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { showDigitalIdCard = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("profile_digital_id_card_btn")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("View Digital QR ID Card")
+                    OutlinedButton(
+                        onClick = { showDigitalIdCard = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("profile_digital_id_card_btn")
+                    ) {
+                        Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("QR ID Card")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val pdf = ChallanPdfGenerator.generateIdCardPdf(
+                                context = context,
+                                isTeacher = false,
+                                fullName = student.fullName,
+                                secondaryLabel = "S/o ${student.guardianName}",
+                                idNumber = student.admissionNumber,
+                                classOrSubjects = "${student.className} (${student.quranLevel})",
+                                phone = student.contactNumber,
+                                branchName = student.branchName.ifBlank { "Main Campus" },
+                                issuedDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
+                                photoPath = student.photoUri,
+                                settings = settings
+                            )
+                            ChallanPdfGenerator.printOrOpenPdf(context, pdf)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("profile_print_pdf_id_card_btn")
+                    ) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Print ID PDF")
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -219,6 +348,55 @@ fun StudentProfileDialog(
                     Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Edit Student Details & Class")
+                }
+
+                if (linkedParentAccount != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val resendMessage = remember(student, linkedParentAccount, settings.academyName) {
+                        ParentCredentialMessenger.buildAdmissionWelcomeMessage(
+                            academyName = settings.academyName,
+                            student = student,
+                            parentUsername = linkedParentAccount.username,
+                            parentPassword = linkedParentAccount.password
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                ParentCredentialMessenger.launchWhatsAppMessage(
+                                    context = context,
+                                    rawPhone = student.contactNumber,
+                                    message = resendMessage
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_send_whatsapp_btn")
+                        ) {
+                            Icon(Icons.Default.Chat, contentDescription = null, tint = Color(0xFF15803D), modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("WhatsApp Login", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                ParentCredentialMessenger.launchSmsMessage(
+                                    context = context,
+                                    rawPhone = student.contactNumber,
+                                    message = resendMessage
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_send_sms_btn")
+                        ) {
+                            Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("SMS Login", maxLines = 1)
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -283,9 +461,11 @@ fun EditStudentDialog(
     student: Student,
     classes: List<AcademyClass>,
     teachers: List<Teacher>,
+    branches: List<AcademyBranch> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (Student) -> Unit
 ) {
+    val context = LocalContext.current
     var fullName by remember { mutableStateOf(student.fullName) }
     var guardianName by remember { mutableStateOf(student.guardianName) }
     var dob by remember { mutableStateOf(student.dateOfBirth) }
@@ -296,6 +476,10 @@ fun EditStudentDialog(
     var selectedClass by remember {
         mutableStateOf(classes.firstOrNull { it.id == student.classId })
     }
+    var selectedBranch by remember {
+        mutableStateOf(branches.firstOrNull { it.id == student.branchId || it.name == student.branchName })
+    }
+    var photoUri by remember { mutableStateOf(student.photoUri) }
     var quranLevel by remember { mutableStateOf(student.quranLevel) }
     var monthlyFeeStr by remember { mutableStateOf(student.monthlyFee.toInt().toString()) }
     var feeCategory by remember { mutableStateOf(student.feeCategory) }
@@ -304,7 +488,24 @@ fun EditStudentDialog(
     var notes by remember { mutableStateOf(student.notes) }
 
     var classExpanded by remember { mutableStateOf(false) }
+    var branchExpanded by remember { mutableStateOf(false) }
     var levelExpanded by remember { mutableStateOf(false) }
+
+    val editPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val savedPath = runCatching {
+                val dir = File(context.filesDir, "student_photos").apply { if (!exists()) mkdirs() }
+                val dest = File(dir, "student_${student.id.take(8)}.jpg")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(dest).use { output -> input.copyTo(output) }
+                }
+                dest.absolutePath
+            }.getOrNull()
+            if (!savedPath.isNullOrBlank()) photoUri = savedPath
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -329,7 +530,47 @@ fun EditStudentDialog(
                     color = MaterialTheme.colorScheme.primary
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val bmp = remember(photoUri) {
+                        photoUri.takeIf { it.isNotBlank() }?.let { path ->
+                            runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "Student Photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(Icons.Default.AddAPhoto, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            editPhotoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    ) {
+                        Text(if (photoUri.isBlank()) "Add Student Photo" else "Update Photo")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
 
                 OutlinedTextField(
                     value = fullName,
@@ -439,6 +680,39 @@ fun EditStudentDialog(
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
+
+                if (branches.isNotEmpty()) {
+                    ExposedDropdownMenuBox(
+                        expanded = branchExpanded,
+                        onExpandedChange = { branchExpanded = !branchExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedBranch?.name ?: student.branchName.ifBlank { "Main Campus" },
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Branch / Campus") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = branchExpanded) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        )
+                        ExposedDropdownMenu(
+                            expanded = branchExpanded,
+                            onDismissRequest = { branchExpanded = false }
+                        ) {
+                            branches.forEach { b ->
+                                DropdownMenuItem(
+                                    text = { Text(b.name) },
+                                    onClick = {
+                                        selectedBranch = b
+                                        branchExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
 
                 val levels = listOf("Hifz", "Nazra with Tajweed", "Qaida Foundation", "Tarteel & Qira'at")
                 ExposedDropdownMenuBox(
@@ -560,7 +834,10 @@ fun EditStudentDialog(
                                     isFsEligible = isFsEligible,
                                     fsStatus = if (!isFsEligible) "None" else student.fsStatus.ifBlank { "Pending" },
                                     status = status,
-                                    notes = notes.trim()
+                                    notes = notes.trim(),
+                                    photoUri = photoUri,
+                                    branchId = selectedBranch?.id ?: student.branchId,
+                                    branchName = selectedBranch?.name ?: student.branchName
                                 )
                             )
                         },

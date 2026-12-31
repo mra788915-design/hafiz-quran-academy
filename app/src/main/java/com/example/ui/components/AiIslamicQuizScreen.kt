@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,6 +65,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -71,10 +75,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.AcademyDatabase
 import com.example.data.models.AiQuizAttempt
 import com.example.data.models.AiQuizDifficulty
 import com.example.data.models.AiQuizTopic
 import com.example.data.models.Student
+import com.example.data.remote.AiIslamicQuizRepository
 import com.example.data.remote.AiQuizUiState
 import com.example.ui.AcademyViewModel
 import com.example.ui.theme.EmeraldDeep
@@ -92,10 +98,17 @@ import com.example.ui.theme.adaptiveSuccessFg
 import com.example.ui.theme.adaptiveWarningBg
 import com.example.ui.theme.adaptiveWarningFg
 import com.example.ui.theme.formatBilingualUrduText
+import com.example.util.AcademyNetworkMonitor
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 
 @Composable
 fun AiIslamicQuizScreen(
-    viewModel: AcademyViewModel,
+    viewModel: AcademyViewModel? = null,
     isAdminOrTeacher: Boolean = false,
     preselectedStudentId: String? = null,
     allowedStudentsOverride: List<Student>? = null,
@@ -103,12 +116,123 @@ fun AiIslamicQuizScreen(
     onBackClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val activeStudents by viewModel.activeStudents.collectAsState(initial = emptyList())
-    val attempts by viewModel.aiQuizAttempts.collectAsState(initial = emptyList())
-    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
-    val quizUiState by viewModel.aiQuizUiState.collectAsStateWithLifecycle()
-    val lastResult by viewModel.lastSubmittedAiResult.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val standaloneRepo = remember(viewModel, context) {
+        if (viewModel == null) {
+            AiIslamicQuizRepository(AcademyDatabase.getDatabase(context).cachedAiQuizDao())
+        } else null
+    }
+    val standaloneNetwork = remember(viewModel, context) {
+        if (viewModel == null) AcademyNetworkMonitor(context) else null
+    }
+    var localQuizUiState by remember { mutableStateOf<AiQuizUiState>(AiQuizUiState.Idle) }
+    var localLastResult by remember { mutableStateOf<AiQuizAttempt?>(null) }
+    var localAttempts by remember { mutableStateOf<List<AiQuizAttempt>>(emptyList()) }
+
+    val activeStudents by (viewModel?.activeStudents ?: remember { flowOf(emptyList()) })
+        .collectAsState(initial = emptyList())
+    val vmAttempts by (viewModel?.aiQuizAttempts ?: remember { flowOf(emptyList()) })
+        .collectAsState(initial = emptyList())
+    val attempts = if (viewModel != null) vmAttempts else localAttempts
+
+    val isOnline by (viewModel?.isOnline ?: standaloneNetwork!!.isOnline)
+        .collectAsStateWithLifecycle()
+    val vmQuizUiState by (viewModel?.aiQuizUiState ?: remember { flowOf(AiQuizUiState.Idle) })
+        .collectAsState(initial = AiQuizUiState.Idle)
+    val quizUiState = if (viewModel != null) vmQuizUiState else localQuizUiState
+
+    val vmLastResult by (viewModel?.lastSubmittedAiResult ?: remember { flowOf<AiQuizAttempt?>(null) })
+        .collectAsState(initial = null)
+    val lastResult = if (viewModel != null) vmLastResult else localLastResult
     val isDark = LocalIsDarkTheme.current
+
+    fun resetQuiz() {
+        if (viewModel != null) {
+            viewModel.resetAiQuizState()
+        } else {
+            localQuizUiState = AiQuizUiState.Idle
+            localLastResult = null
+        }
+    }
+
+    fun generateQuiz(topic: AiQuizTopic, difficulty: AiQuizDifficulty, questionCount: Int) {
+        if (viewModel != null) {
+            viewModel.generateAiQuiz(topic, difficulty, questionCount)
+        } else {
+            localLastResult = null
+            localQuizUiState = AiQuizUiState.Loading
+            scope.launch {
+                val res = standaloneRepo!!.generateQuiz(
+                    topic = topic,
+                    difficulty = difficulty,
+                    questionCount = questionCount,
+                    isOnline = isOnline
+                )
+                localQuizUiState = res.fold(
+                    onSuccess = { AiQuizUiState.Ready(it) as AiQuizUiState },
+                    onFailure = { AiQuizUiState.Error(it.localizedMessage ?: "Quiz load failed") }
+                )
+            }
+        }
+    }
+
+    fun submitQuiz(
+        topic: AiQuizTopic,
+        difficulty: AiQuizDifficulty,
+        quizTitle: String,
+        totalQuestions: Int,
+        correctAnswers: Int,
+        isGeneratedByAi: Boolean
+    ) {
+        if (viewModel != null) {
+            // handled inline with selectedStudentId
+        } else {
+            val totalMarks = (totalQuestions * 10).toDouble()
+            val obtainedMarks = (correctAnswers * 10).toDouble()
+            val pct = if (totalQuestions > 0) (correctAnswers * 100.0) / totalQuestions else 0.0
+            val grade = when {
+                pct >= 90 -> "A+"
+                pct >= 80 -> "A"
+                pct >= 70 -> "B"
+                pct >= 60 -> "C"
+                pct >= 50 -> "D"
+                else -> "Needs Practice"
+            }
+            val attempt = AiQuizAttempt(
+                id = UUID.randomUUID().toString(),
+                studentId = "practice",
+                studentName = "Practice Learner",
+                admissionNumber = "PUBLIC",
+                classId = "public",
+                className = "Public Islamic Quiz",
+                topic = topic.name,
+                difficulty = difficulty.name,
+                totalQuestions = totalQuestions,
+                correctAnswers = correctAnswers,
+                obtainedMarks = obtainedMarks,
+                totalMarks = totalMarks,
+                grade = grade,
+                quizTitle = quizTitle,
+                examId = "none",
+                markId = "",
+                submittedByRole = "PUBLIC",
+                submittedByName = "Guest Learner",
+                isGeneratedByAi = isGeneratedByAi,
+                attemptedDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            )
+            localLastResult = attempt
+            localAttempts = listOf(attempt) + localAttempts
+            localQuizUiState = AiQuizUiState.Idle
+        }
+    }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(lastResult?.id) {
+        if (lastResult != null) {
+            listState.animateScrollToItem(0)
+        }
+    }
 
     val selectableStudents = remember(allowedStudentsOverride, activeStudents) {
         allowedStudentsOverride ?: activeStudents
@@ -127,17 +251,29 @@ fun AiIslamicQuizScreen(
     var currentQuestionIdx by remember { mutableIntStateOf(0) }
     var selectedOptionIdx by remember { mutableStateOf<Int?>(null) }
     var correctCountSoFar by remember { mutableIntStateOf(0) }
+    val selectedAnswersByQuestion = remember { mutableStateMapOf<Int, Int>() }
+    var lastReviewedQuestions by remember { mutableStateOf<List<com.example.data.models.AiQuizQuestion>>(emptyList()) }
+    var lastReviewedChoices by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
+    var isSubmittingQuiz by remember { mutableStateOf(false) }
 
     LaunchedEffect(quizUiState) {
         if (quizUiState is AiQuizUiState.Ready) {
             currentQuestionIdx = 0
             selectedOptionIdx = null
             correctCountSoFar = 0
+            selectedAnswersByQuestion.clear()
+            isSubmittingQuiz = false
         }
     }
 
-    val visibleAttempts = remember(attempts, selectableStudents, isAdminOrTeacher) {
-        if (isAdminOrTeacher && allowedStudentsOverride == null) {
+    LaunchedEffect(lastResult?.id) {
+        if (lastResult != null) {
+            isSubmittingQuiz = false
+        }
+    }
+
+    val visibleAttempts = remember(attempts, selectableStudents, isAdminOrTeacher, viewModel) {
+        if (viewModel == null || (isAdminOrTeacher && allowedStudentsOverride == null)) {
             attempts
         } else {
             val allowedIds = selectableStudents.map { it.id }.toSet()
@@ -159,6 +295,7 @@ fun AiIslamicQuizScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -278,8 +415,14 @@ fun AiIslamicQuizScreen(
                 item {
                     AiQuizSubmittedSummaryCard(
                         attempt = submittedAttempt,
+                        reviewedQuestions = lastReviewedQuestions,
+                        reviewedChoices = lastReviewedChoices,
                         onOpenExamPortal = onOpenExamPortal,
-                        onStartAnother = { viewModel.resetAiQuizState() }
+                        onStartAnother = {
+                            lastReviewedQuestions = emptyList()
+                            lastReviewedChoices = emptyMap()
+                            resetQuiz()
+                        }
                     )
                 }
             } else {
@@ -466,6 +609,7 @@ fun AiIslamicQuizScreen(
                                                     .clip(RoundedCornerShape(14.dp))
                                                     .clickable(enabled = !isAnswered) {
                                                         selectedOptionIdx = optIdx
+                                                        selectedAnswersByQuestion[safeIdx] = optIdx
                                                         if (optIdx == q.correctIndex) {
                                                             correctCountSoFar += 1
                                                         }
@@ -553,7 +697,7 @@ fun AiIslamicQuizScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         OutlinedButton(
-                                            onClick = { viewModel.resetAiQuizState() },
+                                            onClick = { resetQuiz() },
                                             shape = RoundedCornerShape(14.dp),
                                             modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
@@ -570,19 +714,34 @@ fun AiIslamicQuizScreen(
                                                 if (safeIdx < questions.lastIndex) {
                                                     currentQuestionIdx = safeIdx + 1
                                                     selectedOptionIdx = null
-                                                } else {
-                                                    viewModel.submitAiQuizResult(
-                                                        studentId = selectedStudentId,
-                                                        topic = quiz.topic,
-                                                        difficulty = quiz.difficulty,
-                                                        quizTitle = quiz.title,
-                                                        totalQuestions = questions.size,
-                                                        correctAnswers = correctCountSoFar,
-                                                        isGeneratedByAi = !quiz.isFromOfflineCache
-                                                    )
+                                                } else if (!isSubmittingQuiz) {
+                                                    isSubmittingQuiz = true
+                                                    lastReviewedQuestions = questions
+                                                    lastReviewedChoices = selectedAnswersByQuestion.toMap()
+                                                    if (viewModel != null) {
+                                                        viewModel.submitAiQuizResult(
+                                                            studentId = selectedStudentId,
+                                                            topic = quiz.topic,
+                                                            difficulty = quiz.difficulty,
+                                                            quizTitle = quiz.title,
+                                                            totalQuestions = questions.size,
+                                                            correctAnswers = correctCountSoFar,
+                                                            isGeneratedByAi = !quiz.isFromOfflineCache
+                                                        )
+                                                    } else {
+                                                        submitQuiz(
+                                                            topic = quiz.topic,
+                                                            difficulty = quiz.difficulty,
+                                                            quizTitle = quiz.title,
+                                                            totalQuestions = questions.size,
+                                                            correctAnswers = correctCountSoFar,
+                                                            isGeneratedByAi = !quiz.isFromOfflineCache
+                                                        )
+                                                        isSubmittingQuiz = false
+                                                    }
                                                 }
                                             },
-                                            enabled = chosen != null,
+                                            enabled = chosen != null && !isSubmittingQuiz,
                                             shape = RoundedCornerShape(14.dp),
                                             modifier = Modifier
                                                 .weight(1f)
@@ -653,7 +812,7 @@ fun AiIslamicQuizScreen(
                                         }
                                         OutlinedButton(
                                             onClick = {
-                                                viewModel.generateAiQuiz(
+                                                generateQuiz(
                                                     topic = selectedTopic,
                                                     difficulty = selectedDifficulty,
                                                     questionCount = selectedQuestionCount
@@ -746,47 +905,49 @@ fun AiIslamicQuizScreen(
                                         }
                                     }
 
-                                    Text(
-                                        text = "3. خودکار نمبروں کے لیے طالب علم منتخب کریں",
-                                        style = MaterialTheme.typography.titleSmall.copy(
-                                            fontFamily = JameelNooriNastaleeqFontFamily,
-                                            fontSize = 17.5.sp,
-                                            fontWeight = FontWeight.Bold
+                                    if (viewModel != null) {
+                                        Text(
+                                            text = "3. خودکار نمبروں کے لیے طالب علم منتخب کریں",
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontFamily = JameelNooriNastaleeqFontFamily,
+                                                fontSize = 17.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                         )
-                                    )
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        items(selectableStudents, key = { it.id }) { stud ->
-                                            FilterChip(
-                                                selected = selectedStudentId == stud.id,
-                                                onClick = { selectedStudentId = stud.id },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        imageVector = Icons.Default.School,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                },
-                                                label = { Text("${stud.fullName} (${stud.className})") }
-                                            )
-                                        }
-                                        item {
-                                            FilterChip(
-                                                selected = selectedStudentId == null,
-                                                onClick = { selectedStudentId = null },
-                                                label = {
-                                                    Text(
-                                                        text = "صرف پریکٹس (بغیر نمبر)",
-                                                        fontFamily = JameelNooriNastaleeqFontFamily,
-                                                        fontSize = 14.sp
-                                                    )
-                                                }
-                                            )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(selectableStudents, key = { it.id }) { stud ->
+                                                FilterChip(
+                                                    selected = selectedStudentId == stud.id,
+                                                    onClick = { selectedStudentId = stud.id },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Default.School,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    },
+                                                    label = { Text("${stud.fullName} (${stud.className})") }
+                                                )
+                                            }
+                                            item {
+                                                FilterChip(
+                                                    selected = selectedStudentId == null,
+                                                    onClick = { selectedStudentId = null },
+                                                    label = {
+                                                        Text(
+                                                            text = "صرف پریکٹس (بغیر نمبر)",
+                                                            fontFamily = JameelNooriNastaleeqFontFamily,
+                                                            fontSize = 14.sp
+                                                        )
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
 
                                     Button(
                                         onClick = {
-                                            viewModel.generateAiQuiz(
+                                            generateQuiz(
                                                 topic = selectedTopic,
                                                 difficulty = selectedDifficulty,
                                                 questionCount = selectedQuestionCount
@@ -859,6 +1020,8 @@ fun AiIslamicQuizScreen(
 @Composable
 private fun AiQuizSubmittedSummaryCard(
     attempt: AiQuizAttempt,
+    reviewedQuestions: List<com.example.data.models.AiQuizQuestion> = emptyList(),
+    reviewedChoices: Map<Int, Int> = emptyMap(),
     onOpenExamPortal: () -> Unit,
     onStartAnother: () -> Unit
 ) {
@@ -866,13 +1029,19 @@ private fun AiQuizSubmittedSummaryCard(
     val successBg = adaptiveSuccessBg(isDark)
     val successFg = adaptiveSuccessFg(isDark)
     val accentBorder = if (isDark) Color(0xFF34D399) else Color(0xFF10B981)
+    val percentage = if (attempt.totalMarks > 0.0) {
+        ((attempt.obtainedMarks / attempt.totalMarks) * 100.0).toInt().coerceIn(0, 100)
+    } else 0
+    var showReviewDetails by remember(attempt.id) { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = successBg,
         border = BorderStroke(1.5.dp, accentBorder),
         shadowElevation = 4.dp,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ai_quiz_result_summary_card")
     ) {
         Column(
             modifier = Modifier
@@ -885,7 +1054,7 @@ private fun AiQuizSubmittedSummaryCard(
                 imageVector = Icons.Default.EmojiEvents,
                 contentDescription = null,
                 tint = successFg,
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(46.dp)
             )
             Text(
                 text = "ماشاءاللہ! کوئز مکمل ہو گیا",
@@ -916,8 +1085,8 @@ private fun AiQuizSubmittedSummaryCard(
                     value = "${attempt.obtainedMarks.toInt()}/${attempt.totalMarks.toInt()}"
                 )
                 ScoreStatPill(
-                    label = "گریڈ",
-                    value = attempt.grade
+                    label = "فیصد / گریڈ",
+                    value = "$percentage% (${attempt.grade})"
                 )
             }
 
@@ -946,6 +1115,84 @@ private fun AiQuizSubmittedSummaryCard(
                                 color = Color.White
                             )
                         )
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = EmeraldPrimary.copy(alpha = 0.85f)
+                ) {
+                    Text(
+                        text = "پریکٹس رزلٹ تیار ہے • درست: ${attempt.correctAnswers} | غلط: ${(attempt.totalQuestions - attempt.correctAnswers).coerceAtLeast(0)}",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = JameelNooriNastaleeqFontFamily,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        ),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            if (reviewedQuestions.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { showReviewDetails = !showReviewDetails },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .testTag("quiz_toggle_answer_review_btn")
+                ) {
+                    Text(
+                        text = if (showReviewDetails) "جوابات کی تفصیل چھپائیں" else "تمام سوالات اور صحیح جوابات دیکھیں (${reviewedQuestions.size})",
+                        fontFamily = JameelNooriNastaleeqFontFamily,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            if (showReviewDetails && reviewedQuestions.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    reviewedQuestions.forEachIndexed { idx, rq ->
+                        val pickedIdx = reviewedChoices[idx]
+                        val isRight = pickedIdx == rq.correctIndex
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isRight) Color(0xFF10B981) else Color(0xFFEF4444)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "${idx + 1}. ${rq.questionText}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "صحیح جواب: ${rq.options.getOrElse(rq.correctIndex) { "" }}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color(0xFF059669)
+                                )
+                                if (!isRight && pickedIdx != null) {
+                                    Text(
+                                        text = "آپ کا جواب: ${rq.options.getOrElse(pickedIdx) { "" }}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFDC2626)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

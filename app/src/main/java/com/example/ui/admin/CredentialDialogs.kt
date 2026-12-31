@@ -96,7 +96,7 @@ fun IssueOrEditCredentialDialog(
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                 )
                 Text(
-                    text = "Only Admin holds and distributes Teacher & Parent credentials.",
+                    text = "Only Admin holds and distributes Teacher, Parent & Student credentials.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -104,12 +104,12 @@ fun IssueOrEditCredentialDialog(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 if (existingAccount == null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(UserRole.PARENT, UserRole.TEACHER).forEach { r ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(UserRole.STUDENT, UserRole.PARENT, UserRole.TEACHER).forEach { r ->
                             FilterChip(
                                 selected = selectedRole == r,
                                 onClick = { selectedRole = r },
-                                label = { Text("${r.name} APP") }
+                                label = { Text("${r.name} APP", fontSize = 11.sp) }
                             )
                         }
                     }
@@ -204,6 +204,7 @@ fun IssueOrEditCredentialDialog(
                                 UserRole.ADMIN -> "Admin@"
                                 UserRole.TEACHER -> "Tchr@"
                                 UserRole.PARENT -> "Prnt@"
+                                UserRole.STUDENT -> "Stdt@"
                             }
                             password = prefix + (1000..9999).random()
                         }
@@ -259,10 +260,10 @@ fun IssueOrEditCredentialDialog(
                     }
                 }
 
-                if (selectedRole == UserRole.PARENT && students.isNotEmpty()) {
+                if ((selectedRole == UserRole.PARENT || selectedRole == UserRole.STUDENT) && students.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Link Children to This Parent Account:",
+                        text = if (selectedRole == UserRole.STUDENT) "Link Student Profile:" else "Link Children to This Parent Account:",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Spacer(modifier = Modifier.height(4.dp))
@@ -276,9 +277,15 @@ fun IssueOrEditCredentialDialog(
                                 .clickable {
                                     if (isChecked) selectedStudentIds.remove(stud.id)
                                     else {
+                                        if (selectedRole == UserRole.STUDENT) selectedStudentIds.clear()
                                         selectedStudentIds.add(stud.id)
-                                        if (name.isBlank()) name = "${stud.guardianName} (Parent)"
+                                        if (name.isBlank()) {
+                                            name = if (selectedRole == UserRole.STUDENT) stud.fullName else "${stud.guardianName} (Parent)"
+                                        }
                                         if (phone.isBlank()) phone = stud.contactNumber
+                                        if (username.isBlank() && selectedRole == UserRole.STUDENT) {
+                                            username = "st." + stud.admissionNumber.lowercase(Locale.US).replace("[^a-z0-9]".toRegex(), "")
+                                        }
                                     }
                                 }
                                 .padding(vertical = 2.dp)
@@ -287,9 +294,15 @@ fun IssueOrEditCredentialDialog(
                                 checked = isChecked,
                                 onCheckedChange = { checked ->
                                     if (checked) {
+                                        if (selectedRole == UserRole.STUDENT) selectedStudentIds.clear()
                                         selectedStudentIds.add(stud.id)
-                                        if (name.isBlank()) name = "${stud.guardianName} (Parent)"
+                                        if (name.isBlank()) {
+                                            name = if (selectedRole == UserRole.STUDENT) stud.fullName else "${stud.guardianName} (Parent)"
+                                        }
                                         if (phone.isBlank()) phone = stud.contactNumber
+                                        if (username.isBlank() && selectedRole == UserRole.STUDENT) {
+                                            username = "st." + stud.admissionNumber.lowercase(Locale.US).replace("[^a-z0-9]".toRegex(), "")
+                                        }
                                     } else {
                                         selectedStudentIds.remove(stud.id)
                                     }

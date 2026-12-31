@@ -323,7 +323,8 @@ fun TappableArabicWordBlock(
                                     fontFamily = QuranArabicFontFamily,
                                     fontWeight = FontWeight.Normal,
                                     fontSize = arabicFontSizeSp.sp,
-                                    lineHeight = (arabicFontSizeSp * 1.85f).sp
+                                    lineHeight = (arabicFontSizeSp * 1.88f).sp,
+                                    letterSpacing = 0.sp
                                 ),
                                 color = if (isActive) Color.White else textColor
                             )
@@ -336,7 +337,8 @@ fun TappableArabicWordBlock(
                                     fontFamily = QuranArabicFontFamily,
                                     fontWeight = FontWeight.Normal,
                                     fontSize = arabicFontSizeSp.sp,
-                                    lineHeight = (arabicFontSizeSp * 1.85f).sp
+                                    lineHeight = (arabicFontSizeSp * 1.88f).sp,
+                                    letterSpacing = 0.sp
                                 ),
                                 color = ornamentColor
                             )

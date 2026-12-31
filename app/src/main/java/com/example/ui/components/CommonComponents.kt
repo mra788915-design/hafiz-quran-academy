@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -36,11 +37,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.example.data.models.*
+import com.example.ui.UserSession
+import com.example.ui.theme.JameelNooriNastaleeqFontFamily
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.adaptiveErrorBg
 import com.example.ui.theme.adaptiveErrorFg
@@ -57,6 +63,16 @@ import com.example.ui.theme.adaptiveSuccessFg
 import com.example.ui.theme.adaptiveWarningBg
 import com.example.ui.theme.adaptiveWarningFg
 import com.example.ui.theme.formatBilingualUrduText
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import com.example.R
+import com.example.ui.theme.AmberPromoStart
+import com.example.ui.theme.DeepTealCard
+import com.example.ui.theme.DeepTealHeroEnd
+import com.example.ui.theme.DeepTealHeroStart
+import com.example.ui.theme.DeepTealMuted
+import com.example.ui.theme.GoldChampagne
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -74,6 +90,7 @@ fun AcademyTopAppBar(
     unreadNotificationsCount: Int = 0,
     onNotificationsClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
+    onProfileClick: (() -> Unit)? = null,
     onSyncClick: () -> Unit = {},
     onLogoutClick: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -109,66 +126,107 @@ fun AcademyTopAppBar(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 2.dp
+        color = Color.Transparent,
+        shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
+        shadowElevation = 6.dp
     ) {
-        Column {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        colors = if (com.example.ui.theme.LocalIsDarkTheme.current) {
+                            listOf(DeepTealHeroStart, DeepTealHeroEnd, Color(0xFF136F6B))
+                        } else {
+                            listOf(
+                                com.example.ui.theme.LightEmeraldHeroStart,
+                                com.example.ui.theme.LightEmeraldHeroEnd,
+                                com.example.ui.theme.LightEmeraldHeroAccent
+                            )
+                        }
+                    )
+                )
+        ) {
+            PremiumShimmerSheenOverlay(
+                tint = GoldChampagne,
+                maxAlpha = 0.08f,
+                durationMillis = 4800,
+                modifier = Modifier.matchParentSize()
+            )
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = formatBilingualUrduText(title, urduSizeMultiplier = 1.22f),
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 25.sp
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White,
+                            border = BorderStroke(1.6.dp, GoldChampagne.copy(alpha = 0.9f)),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.size(36.dp)
                         ) {
-                            if (isOnline && isCloudSyncActive) {
-                                LivePulsingDot(
-                                    color = statusDotColor,
-                                    size = 6.dp
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(statusDotColor)
-                                )
-                            }
+                            Image(
+                                painter = painterResource(id = R.drawable.hafiz_academy_logo),
+                                contentDescription = "Hafiz Quran Academy Logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().clip(CircleShape)
+                            )
+                        }
+                        Column {
                             Text(
-                                text = statusSubtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = formatBilingualUrduText(title, urduSizeMultiplier = 1.2f),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 24.sp
+                                ),
+                                color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (isOnline && isCloudSyncActive) {
+                                    LivePulsingDot(
+                                        color = statusDotColor,
+                                        size = 6.dp
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor)
+                                    )
+                                }
+                                Text(
+                                    text = statusSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 },
                 actions = {
-                    val isDark = LocalIsDarkTheme.current
                     val pillBg = when {
-                        isSyncingQueue || (isOnline && pendingSyncCount > 0) -> adaptiveInfoBg(isDark)
-                        !isOnline || !isCloudSyncActive -> adaptiveWarningBg(isDark)
-                        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                        isSyncingQueue || (isOnline && pendingSyncCount > 0) -> Color(0xFF0EA5E9).copy(alpha = 0.25f)
+                        !isOnline || !isCloudSyncActive -> AmberPromoStart.copy(alpha = 0.28f)
+                        else -> Color.White.copy(alpha = 0.14f)
                     }
                     val pillFg = when {
-                        isSyncingQueue || (isOnline && pendingSyncCount > 0) -> adaptiveInfoFg(isDark)
-                        !isOnline || !isCloudSyncActive -> adaptiveWarningFg(isDark)
-                        else -> MaterialTheme.colorScheme.onPrimaryContainer
+                        isSyncingQueue || (isOnline && pendingSyncCount > 0) -> Color(0xFFBAE6FD)
+                        !isOnline || !isCloudSyncActive -> GoldChampagne
+                        else -> GoldChampagne
                     }
                     Surface(
                         color = pillBg,
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, pillFg.copy(alpha = 0.25f)),
+                        border = BorderStroke(1.dp, pillFg.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .padding(end = 2.dp)
                             .clip(RoundedCornerShape(999.dp))
@@ -203,17 +261,49 @@ fun AcademyTopAppBar(
                             )
                         }
                     }
+                    if (onProfileClick != null) {
+                        IconButton(
+                            onClick = onProfileClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("top_bar_profile_btn")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.13f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ManageAccounts,
+                                    contentDescription = "Account Profile & Password",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
                     IconButton(
                         onClick = onSettingsClick,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("top_bar_settings_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "App Settings & Theme",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.13f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "App Settings & Theme",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                     IconButton(
                         onClick = onNotificationsClick,
@@ -225,7 +315,7 @@ fun AcademyTopAppBar(
                             badge = {
                                 if (unreadNotificationsCount > 0) {
                                     Badge(
-                                        containerColor = Color(0xFFDC2626),
+                                        containerColor = Color(0xFFEF4444),
                                         contentColor = Color.White
                                     ) {
                                         Text(
@@ -236,19 +326,29 @@ fun AcademyTopAppBar(
                                 }
                             }
                         ) {
-                            Icon(
-                                imageVector = if (unreadNotificationsCount > 0) {
-                                    Icons.Default.NotificationsActive
-                                } else {
-                                    Icons.Default.Notifications
-                                },
-                                contentDescription = "Open Notifications ($unreadNotificationsCount unread)",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.graphicsLayer {
-                                    scaleX = bellScale
-                                    scaleY = bellScale
-                                }
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.13f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (unreadNotificationsCount > 0) {
+                                        Icons.Default.NotificationsActive
+                                    } else {
+                                        Icons.Default.Notifications
+                                    },
+                                    contentDescription = "Open Notifications ($unreadNotificationsCount unread)",
+                                    tint = if (unreadNotificationsCount > 0) GoldChampagne else Color.White,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .graphicsLayer {
+                                            scaleX = bellScale
+                                            scaleY = bellScale
+                                        }
+                                )
+                            }
                         }
                     }
                     IconButton(
@@ -258,20 +358,30 @@ fun AcademyTopAppBar(
                             .padding(end = 2.dp)
                             .testTag("portal_logout_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                            contentDescription = "Logout from App",
-                            tint = MaterialTheme.colorScheme.error
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444).copy(alpha = 0.24f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                contentDescription = "Logout from App",
+                                tint = Color(0xFFFECACA),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent
                 )
             )
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            PremiumGoldAccentRule(
+                height = 1.6.dp,
+                alpha = 0.65f,
+                modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
     }
@@ -620,11 +730,11 @@ fun NotificationsCenterSheet(
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .height(34.dp)
-                                .testTag("test_mobile_notification_btn")
+                                .testTag("alert_check_mobile_notification_btn")
                         ) {
                             Icon(Icons.Default.NotificationAdd, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Test Alert", fontSize = 11.sp)
+                            Text("Alert Check", fontSize = 11.sp)
                         }
                     }
                     if (unreadCount > 0) {
@@ -847,5 +957,336 @@ private fun formatNotificationTime(epochMillis: Long): String {
         diff < 3_600_000L -> "${(diff / 60_000L).coerceAtLeast(1)}m ago"
         diff < 86_400_000L -> SimpleDateFormat("hh:mm a", Locale.US).format(Date(epochMillis))
         else -> SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(Date(epochMillis))
+    }
+}
+
+@Composable
+fun BilingualSectionHeader(
+    englishTitle: String,
+    urduTitle: String,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Text(
+            text = englishTitle,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = urduTitle,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = JameelNooriNastaleeqFontFamily,
+                fontSize = 15.sp,
+                lineHeight = 23.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@Composable
+fun StatusBadgeChip(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    StatusBadge(
+        text = text,
+        containerColor = containerColor,
+        contentColor = contentColor,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun AcademyEmptyStateCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    actionButton: (@Composable () -> Unit)? = null
+) {
+    EmptyPlaceholderCard(
+        title = title,
+        subtitle = subtitle,
+        icon = icon,
+        modifier = modifier,
+        actionButton = actionButton
+    )
+}
+
+@Composable
+fun AccountProfileAndPasswordDialog(
+    currentUser: UserSession,
+    googleEmail: String?,
+    activeAcademyId: String,
+    onChangeOwnPassword: (currentPassword: String, newPassword: String, onResult: (Boolean, String?) -> Unit) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    var currentPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPasswords by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var feedbackMsg by remember { mutableStateOf<String?>(null) }
+    var isFeedbackError by remember { mutableStateOf(false) }
+
+    val permissionsList = remember(currentUser.role) {
+        when (currentUser.role) {
+            UserRole.ADMIN -> listOf(
+                "Full Academy Control: Admissions, Teachers, Branches & Courses",
+                "Fee Management, Challans, Payments & Financial Reports",
+                "User Role & Credential Vault + JSON Backup / Restore",
+                "Exam Creation, Result Approval & Official Sanad Certificates"
+            )
+            UserRole.TEACHER -> listOf(
+                "Mark Daily Class Attendance & Record Quran / Hifaz / Qaida Progress",
+                "Upload & Manage Class Exam Marks, Quizzes & Homework Review",
+                "Conduct Online Classes & View Own Teacher Attendance / Timetable"
+            )
+            UserRole.PARENT -> listOf(
+                "View Linked Children Attendance, Daily Lessons & 30-Para Hifaz Tracker",
+                "Download Challans, Fee Receipts & Approved Board Result Cards",
+                "Submit Child Leave Requests, Homework & Tilawat Audio Recitations"
+            )
+            UserRole.STUDENT -> listOf(
+                "View Own Daily Quran Sabaq, 30-Para Hifaz Progress, Timetable & Attendance",
+                "Mark Once-Per-Day 5-Time Namaz Check-In & Practice Quizzes / Games",
+                "Submit Homework & Tilawat Audio Recitations and Read Flashes & Masail"
+            )
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 3.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp)
+                .testTag("account_profile_password_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ManageAccounts,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = currentUser.name.ifBlank { currentUser.username },
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "@${currentUser.username} • ${currentUser.role.name} Portal",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close Profile")
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Connected Cloud & Role Permissions",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (!googleEmail.isNullOrBlank()) {
+                            Text(
+                                text = "Google Workspace: $googleEmail",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (activeAcademyId.isNotBlank()) {
+                            Text(
+                                text = "Academy ID: $activeAcademyId",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        permissionsList.forEach { perm ->
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp).padding(top = 2.dp)
+                                )
+                                Text(
+                                    text = perm,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Change Password",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                    TextButton(onClick = { showPasswords = !showPasswords }) {
+                        Text(if (showPasswords) "Hide" else "Show")
+                    }
+                }
+
+                val visualTransformation = if (showPasswords) VisualTransformation.None else PasswordVisualTransformation()
+                OutlinedTextField(
+                    value = currentPassword,
+                    onValueChange = { currentPassword = it; feedbackMsg = null },
+                    label = { Text("Current Password") },
+                    visualTransformation = visualTransformation,
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("change_pw_current_input")
+                )
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it; feedbackMsg = null },
+                    label = { Text("New Password (min 4 chars)") },
+                    visualTransformation = visualTransformation,
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("change_pw_new_input")
+                )
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it; feedbackMsg = null },
+                    label = { Text("Confirm New Password") },
+                    visualTransformation = visualTransformation,
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("change_pw_confirm_input")
+                )
+
+                if (feedbackMsg != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isFeedbackError) adaptiveErrorBg(isDark) else adaptiveSuccessBg(isDark),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = feedbackMsg!!,
+                            color = if (isFeedbackError) adaptiveErrorFg(isDark) else adaptiveSuccessFg(isDark),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Text("Close")
+                    }
+                    Button(
+                        onClick = {
+                            when {
+                                currentPassword.isBlank() || newPassword.isBlank() -> {
+                                    isFeedbackError = true
+                                    feedbackMsg = "Please enter both current and new password."
+                                }
+                                newPassword.length < 4 -> {
+                                    isFeedbackError = true
+                                    feedbackMsg = "New password must be at least 4 characters."
+                                }
+                                newPassword != confirmPassword -> {
+                                    isFeedbackError = true
+                                    feedbackMsg = "New password and confirmation do not match."
+                                }
+                                else -> {
+                                    isSaving = true
+                                    onChangeOwnPassword(currentPassword, newPassword) { success, err ->
+                                        isSaving = false
+                                        if (success) {
+                                            isFeedbackError = false
+                                            feedbackMsg = "Password updated & synced to Cloud."
+                                            currentPassword = ""
+                                            newPassword = ""
+                                            confirmPassword = ""
+                                        } else {
+                                            isFeedbackError = true
+                                            feedbackMsg = err ?: "Could not update password."
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !isSaving,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("change_pw_submit_btn")
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                        } else {
+                            Text("Update Password")
+                        }
+                    }
+                }
+            }
+        }
     }
 }

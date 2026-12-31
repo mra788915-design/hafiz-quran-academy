@@ -29,9 +29,16 @@ import com.example.data.models.*
         AcademyHoliday::class,
         CachedAiQuiz::class,
         AiQuizAttempt::class,
-        PendingSyncEntity::class
+        PendingSyncEntity::class,
+        AcademyCourse::class,
+        AcademyBranch::class,
+        TeacherAttendanceRecord::class,
+        DigitalHomework::class,
+        QuranRecitationSubmission::class,
+        ActivityLogRecord::class,
+        StudentPrayerCheckIn::class
     ],
-    version = 9,
+    version = 11,
     exportSchema = false
 )
 abstract class AcademyDatabase : RoomDatabase() {
@@ -58,6 +65,13 @@ abstract class AcademyDatabase : RoomDatabase() {
     abstract fun cachedAiQuizDao(): CachedAiQuizDao
     abstract fun aiQuizAttemptDao(): AiQuizAttemptDao
     abstract fun pendingSyncDao(): PendingSyncDao
+    abstract fun courseDao(): CourseDao
+    abstract fun branchDao(): BranchDao
+    abstract fun teacherAttendanceDao(): TeacherAttendanceDao
+    abstract fun digitalHomeworkDao(): DigitalHomeworkDao
+    abstract fun recitationSubmissionDao(): RecitationSubmissionDao
+    abstract fun activityLogDao(): ActivityLogDao
+    abstract fun studentPrayerCheckInDao(): StudentPrayerCheckInDao
 
     companion object {
         @Volatile

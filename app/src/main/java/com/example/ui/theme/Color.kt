@@ -19,6 +19,8 @@ val GoldSecondaryContainer = Color(0xFFFEF3C7)
 val GoldOnSecondaryContainer = Color(0xFF3F2800)
 
 val TealTertiary = Color(0xFF0E6478)
+val AcademyTeal = TealTertiary
+val GoldDark = GoldSecondary
 val TealOnTertiary = Color(0xFFFFFFFF)
 val TealTertiaryContainer = Color(0xFFCFFAFE)
 val TealOnTertiaryContainer = Color(0xFF042630)
@@ -56,6 +58,35 @@ val OnSurfaceDark = Color(0xFFE5EDE8)
 val SurfaceVariantDark = Color(0xFF1C2C23)
 val OnSurfaceVariantDark = Color(0xFFB4C6BB)
 val HairlineBorderDark = Color(0xFF283D31)
+
+// Deep Teal & Luminous Amber Islamic Dashboard Tokens (Matched to Reference UI)
+val DeepTealHeroStart = Color(0xFF073234)
+val DeepTealHeroEnd = Color(0xFF0F5655)
+val DeepTealSurface = Color(0xFF0C3D3F)
+val DeepTealCard = Color(0xFF124D4F)
+val DeepTealMuted = Color(0xFF1A6262)
+
+val AmberPromoStart = Color(0xFFFFB74D)
+val AmberPromoMid = Color(0xFFFFA726)
+val AmberPromoEnd = Color(0xFFF59E0B)
+val AmberCounterGlow = Color(0xFFFFB300)
+val WarmAlabasterBg = Color(0xFFF5F9F7)
+
+// HD Light Theme Luxury Surface & Ink Tokens
+val LightPrimaryEmerald = Color(0xFF065F46)
+val LightPrimaryContainerMint = Color(0xFFD6F3E8)
+val LightAntiqueGold = Color(0xFFB47808)
+val LightAntiqueGoldBg = Color(0xFFFEF6DE)
+val LightInkDeep = Color(0xFF0D2824)
+val LightInkMuted = Color(0xFF42605C)
+val LightSurfaceTint = Color(0xFFEAF3F0)
+val LightHairline = Color(0xFFD2E2DD)
+val LightOutlineCrisp = Color(0xFF8AA8A2)
+val LightEmeraldHeroStart = Color(0xFF055A44)
+val LightEmeraldHeroEnd = Color(0xFF0E7A5F)
+val LightEmeraldHeroAccent = Color(0xFF149172)
+val LightTasbihBgStart = Color(0xFFF3FAF7)
+val LightTasbihBgEnd = Color(0xFFE1F1EB)
 
 // Quran & Semantic Status Colors
 val QuranGold = Color(0xFFD4AF37)

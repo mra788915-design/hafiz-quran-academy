@@ -49,7 +49,9 @@ object CertificatePrintHelper {
     fun generateCertificatePdf(
         context: Context,
         student: Student,
-        settings: AcademySettings = AcademySettings()
+        settings: AcademySettings = AcademySettings(),
+        certificateType: String = "Course Completion",
+        fromDate: String = ""
     ): File {
         val outputDir = File(context.cacheDir, "certificates").apply { if (!exists()) mkdirs() }
         val safeAdm = student.admissionNumber.replace("[^A-Za-z0-9_-]".toRegex(), "_")
@@ -59,7 +61,7 @@ object CertificatePrintHelper {
         try {
             val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, 1).create()
             val page = document.startPage(pageInfo)
-            renderCertificateCanvas(page.canvas, student, settings, context)
+            renderCertificateCanvas(page.canvas, student, settings, context, certificateType, fromDate)
             document.finishPage(page)
             FileOutputStream(outputFile).use { fos ->
                 document.writeTo(fos)
@@ -68,7 +70,7 @@ object CertificatePrintHelper {
             document.close()
         } catch (e: IllegalStateException) {
             runCatching { document.close() }
-            val bitmap = renderCertificateBitmap(student, settings, scale = 2f, context = context)
+            val bitmap = renderCertificateBitmap(student, settings, scale = 2f, context = context, certificateType = certificateType, fromDate = fromDate)
             writeBitmapAsPdf14(outputFile, bitmap)
         }
         return outputFile
@@ -123,7 +125,9 @@ object CertificatePrintHelper {
         student: Student,
         settings: AcademySettings = AcademySettings(),
         scale: Float = 2f,
-        context: Context? = null
+        context: Context? = null,
+        certificateType: String = "Course Completion",
+        fromDate: String = ""
     ): Bitmap {
         val widthPx = (PAGE_WIDTH * scale).toInt().coerceAtLeast(PAGE_WIDTH)
         val heightPx = (PAGE_HEIGHT * scale).toInt().coerceAtLeast(PAGE_HEIGHT)
@@ -131,7 +135,7 @@ object CertificatePrintHelper {
         val canvas = Canvas(bitmap)
         canvas.save()
         canvas.scale(scale, scale)
-        renderCertificateCanvas(canvas, student, settings, context)
+        renderCertificateCanvas(canvas, student, settings, context, certificateType, fromDate)
         canvas.restore()
         return bitmap
     }
@@ -139,11 +143,13 @@ object CertificatePrintHelper {
     fun printCertificate(
         context: Context,
         student: Student,
-        settings: AcademySettings = AcademySettings()
+        settings: AcademySettings = AcademySettings(),
+        certificateType: String = "Course Completion",
+        fromDate: String = ""
     ) {
         val activity = context.findActivity()
         if (activity == null) {
-            shareCertificatePdf(context, student, settings)
+            shareCertificatePdf(context, student, settings, certificateType, fromDate)
             return
         }
 
@@ -200,7 +206,7 @@ object CertificatePrintHelper {
                     }
                     val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, 1).create()
                     val page = pdfDoc.startPage(pageInfo)
-                    renderCertificateCanvas(page.canvas, student, settings, context)
+                    renderCertificateCanvas(page.canvas, student, settings, context, certificateType, fromDate)
                     pdfDoc.finishPage(page)
 
                     FileOutputStream(destination.fileDescriptor).use { out ->
@@ -222,21 +228,23 @@ object CertificatePrintHelper {
     fun shareCertificatePdf(
         context: Context,
         student: Student,
-        settings: AcademySettings = AcademySettings()
+        settings: AcademySettings = AcademySettings(),
+        certificateType: String = "Course Completion",
+        fromDate: String = ""
     ) {
         try {
-            val file = generateCertificatePdf(context, student, settings)
+            val file = generateCertificatePdf(context, student, settings, certificateType, fromDate)
             val uri = FileProvider.getUriForFile(context, FILE_PROVIDER_AUTHORITY, file)
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "application/pdf"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(
                     Intent.EXTRA_SUBJECT,
-                    "Course Completion Certificate (Sanad-e-Takmeel) - ${student.fullName}"
+                    "$certificateType Certificate (Sanad-e-Takmeel) - ${student.fullName}"
                 )
                 putExtra(
                     Intent.EXTRA_TEXT,
-                    "MashaAllah! Official Course Completion Certificate (Sanad-e-Takmeel) for ${student.fullName} (${student.admissionNumber}) from ${settings.academyName}."
+                    "MashaAllah! Official $certificateType Certificate (Sanad-e-Takmeel) for ${student.fullName} (${student.admissionNumber}) from ${settings.academyName}."
                 )
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -253,7 +261,9 @@ object CertificatePrintHelper {
         canvas: Canvas,
         student: Student,
         settings: AcademySettings = AcademySettings(),
-        context: Context? = null
+        context: Context? = null,
+        certificateType: String = "Course Completion",
+        fromDate: String = ""
     ) {
         val w = PAGE_WIDTH.toFloat()
         val h = PAGE_HEIGHT.toFloat()
@@ -374,6 +384,17 @@ object CertificatePrintHelper {
         }
         canvas.drawText("حفظ قرآن اکیڈمی • ${settings.tagline}", centerX, 117f, urduSubtitlePaint)
 
+        // Optional Custom Academy Logo on Left of Header
+        if (settings.logoFilePath.isNotBlank()) {
+            val logoBmp = runCatching { BitmapFactory.decodeFile(settings.logoFilePath) }.getOrNull()
+            if (logoBmp != null) {
+                val logoRect = RectF(62f, 54f, 118f, 110f)
+                val logoBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
+                canvas.drawRoundRect(logoRect, 10f, 10f, logoBg)
+                canvas.drawBitmap(logoBmp, null, RectF(65f, 57f, 115f, 107f), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            }
+        }
+
         // Serial No (Left) & Admission No (Right) row below header
         val serialNo = buildDefaultCertificateSerial(student)
         val metaLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -387,8 +408,14 @@ object CertificatePrintHelper {
         metaLabelPaint.textAlign = Paint.Align.RIGHT
         canvas.drawText("ADMISSION REG NO: ${student.admissionNumber}", w - 54f, 152f, metaLabelPaint)
 
-        // Gold Ribbon Title: SANAD-E-TAKMEEL • CERTIFICATE OF COMPLETION (dynamically padded to prevent overflow)
-        val ribbonTitle = "SANAD-E-TAKMEEL  •  CERTIFICATE OF COURSE COMPLETION"
+        // Gold Ribbon Title: Quran Hifaz vs Course Completion
+        val isHifazCert = certificateType.contains("Hifz", ignoreCase = true) ||
+            certificateType.contains("Hifaz", ignoreCase = true)
+        val ribbonTitle = if (isHifazCert) {
+            "SANAD-E-HIFZ-UL-QURAN  •  QURAN HIFAZ COMPLETION CERTIFICATE"
+        } else {
+            "SANAD-E-TAKMEEL  •  CERTIFICATE OF COURSE COMPLETION"
+        }
         val ribbonTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = 14f
@@ -491,9 +518,17 @@ object CertificatePrintHelper {
         }
         canvas.drawText(courseTitle, centerX, 358f, courseTitlePaint)
 
-        // Grade, Completion Date & Class/Ustadh Metadata Strip
+        // Grade, From/To Dates & Class/Ustadh Metadata Strip
         val completionDate = student.completionDate.ifBlank {
             SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        }
+        val effectiveFromDate = fromDate.ifBlank {
+            student.hifazStartDate.ifBlank { student.admissionDate }
+        }
+        val dateRangeText = if (effectiveFromDate.isNotBlank()) {
+            "Duration: $effectiveFromDate to $completionDate"
+        } else {
+            "Date of Completion: $completionDate"
         }
         val finalGrade = student.finalGrade.ifBlank { "Mumtaz (Excellent Distinction)" }
         val ustadhName = student.teacherName.ifBlank { "Academy Shura & Asatizah" }
@@ -505,7 +540,7 @@ object CertificatePrintHelper {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         canvas.drawText(
-            "Grade / Performance: $finalGrade    •    Date of Completion: $completionDate",
+            "Grade / Performance: $finalGrade    •    $dateRangeText",
             centerX,
             398f,
             detailPaint
@@ -559,8 +594,8 @@ object CertificatePrintHelper {
         val leftSigCenter = 185f
         canvas.drawText(ustadhName, leftSigCenter, 494f, quotePaint)
         canvas.drawLine(leftSigCenter - 95f, 502f, leftSigCenter + 95f, 502f, sigLinePaint)
-        canvas.drawText("Ustadh / Halaqah In-Charge", leftSigCenter, 517f, sigTitlePaint)
-        canvas.drawText("Department of Tajweed & Hifz", leftSigCenter, 530f, sigSubPaint)
+        canvas.drawText(settings.teacherSignatureLabel.ifBlank { "Ustadh / Halaqah In-Charge" }, leftSigCenter, 517f, sigTitlePaint)
+        canvas.drawText(settings.certificateHeaderNote.ifBlank { "Department of Tajweed & Hifz" }.take(38), leftSigCenter, 530f, sigSubPaint)
 
         // Center Official Academy Seal Stamp Image (replaced custom vector circle with official Academy Seal)
         val sealY = 494f

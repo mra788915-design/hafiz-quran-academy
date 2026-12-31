@@ -52,6 +52,13 @@ class AcademyRepository(
     private val aiQuizAttemptDao = database.aiQuizAttemptDao()
     private val cachedAiQuizDao = database.cachedAiQuizDao()
     private val pendingSyncDao = database.pendingSyncDao()
+    private val courseDao = database.courseDao()
+    private val branchDao = database.branchDao()
+    private val teacherAttendanceDao = database.teacherAttendanceDao()
+    private val digitalHomeworkDao = database.digitalHomeworkDao()
+    private val recitationSubmissionDao = database.recitationSubmissionDao()
+    private val activityLogDao = database.activityLogDao()
+    private val studentPrayerCheckInDao = database.studentPrayerCheckInDao()
 
     var onLocalNotificationEmitted: ((AcademyNotification) -> Unit)? = null
     val locallyEmittedNotificationIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
@@ -130,6 +137,14 @@ class AcademyRepository(
     val allUsers: Flow<List<UserAccount>> = userDao.getAllUsersFlow()
     val allAiQuizAttempts: Flow<List<AiQuizAttempt>> = aiQuizAttemptDao.getAllAttemptsFlow()
     val pendingSyncCount: Flow<Int> = pendingSyncDao.getPendingCountFlow()
+    val allCourses: Flow<List<AcademyCourse>> = courseDao.getAllCoursesFlow()
+    val allBranches: Flow<List<AcademyBranch>> = branchDao.getAllBranchesFlow()
+    val allSchedules: Flow<List<ScheduleItem>> = scheduleDao.getAllSchedulesFlow()
+    val allTeacherAttendance: Flow<List<TeacherAttendanceRecord>> = teacherAttendanceDao.getAllTeacherAttendanceFlow()
+    val allDigitalHomework: Flow<List<DigitalHomework>> = digitalHomeworkDao.getAllHomeworkFlow()
+    val allRecitations: Flow<List<QuranRecitationSubmission>> = recitationSubmissionDao.getAllRecitationsFlow()
+    val allActivityLogs: Flow<List<ActivityLogRecord>> = activityLogDao.getAllLogsFlow()
+    val allStudentPrayerCheckIns: Flow<List<StudentPrayerCheckIn>> = studentPrayerCheckInDao.getAllCheckInsFlow()
 
     fun getStudentsByClass(classId: String): Flow<List<Student>> = studentDao.getStudentsByClassFlow(classId)
     fun getStudentsByTeacher(teacherId: String): Flow<List<Student>> = studentDao.getStudentsByTeacherFlow(teacherId)
@@ -161,6 +176,8 @@ class AcademyRepository(
         onlineClassDao.getOnlineClassesByClassFlow(classId)
     fun getAiQuizAttemptsByStudent(studentId: String): Flow<List<AiQuizAttempt>> =
         aiQuizAttemptDao.getAttemptsByStudentFlow(studentId)
+    fun getStudentPrayerCheckInsByStudent(studentId: String): Flow<List<StudentPrayerCheckIn>> =
+        studentPrayerCheckInDao.getCheckInsByStudentFlow(studentId)
 
     private fun currentAcademyId(): String =
         cloudRepo?.currentAcademyId?.ifBlank { FirestoreCloudMappers.ACADEMY_ID } ?: FirestoreCloudMappers.ACADEMY_ID
@@ -192,6 +209,13 @@ class AcademyRepository(
         cleanup.clearAllHolidays()
         cleanup.clearAllSchedules()
         cleanup.clearAllAiQuizAttempts()
+        cleanup.clearAllCourses()
+        cleanup.clearAllBranches()
+        cleanup.clearAllTeacherAttendance()
+        cleanup.clearAllDigitalHomework()
+        cleanup.clearAllRecitations()
+        cleanup.clearAllActivityLogs()
+        cleanup.clearAllStudentPrayerCheckIns()
         userDao.clearAllUsers()
         pendingSyncDao.clearAllPendingOps()
         _settingsFlow.value = AcademySettings()
@@ -897,7 +921,12 @@ class AcademyRepository(
         isFsEligible: Boolean,
         notes: String,
         parentUsername: String = "",
-        parentPassword: String = ""
+        parentPassword: String = "",
+        photoUri: String = "",
+        branchId: String = "",
+        branchName: String = "",
+        admissionFee: Double = 0.0,
+        collectAdmissionFeeNow: Boolean = false
     ): Result<Student> = withContext(Dispatchers.IO) {
         try {
             if (fullName.isBlank()) return@withContext Result.failure(IllegalArgumentException("Student name cannot be empty"))
@@ -909,7 +938,8 @@ class AcademyRepository(
                 .mapNotNull { it.admissionNumber.takeLast(4).toIntOrNull() }
                 .maxOrNull() ?: 100
             val year = SimpleDateFormat("yy", Locale.US).format(Date())
-            val admissionNumber = String.format(Locale.US, "HQA-%s-%04d", year, maxSeq + 1)
+            val prefix = settings.challanPrefix.trim().uppercase(Locale.US).ifBlank { "HQA" }.take(6)
+            val admissionNumber = String.format(Locale.US, "%s-%s-%04d", prefix, year, maxSeq + 1)
 
             val cleanStudentId = FirestoreCloudMappers.sanitizeId("stud_${UUID.randomUUID().toString().take(12)}")
             val cleanClassId = if (classId.isBlank() || classId == "unassigned_class") {
@@ -921,6 +951,9 @@ class AcademyRepository(
             val resolvedClassName = matchedClass?.name ?: className.ifBlank { "Unassigned" }
             val resolvedTeacherId = matchedClass?.assignedTeacherId?.ifBlank { teacherId } ?: teacherId
             val resolvedTeacherName = matchedClass?.assignedTeacherName?.ifBlank { teacherName } ?: teacherName
+            val resolvedBranch = if (branchId.isNotBlank()) branchDao.getBranchById(branchId) else null
+            val effectiveAdmissionDate = admissionDate.ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+            val isHifz = quranLevel.contains("Hifz", ignoreCase = true)
 
             val student = Student(
                 id = cleanStudentId,
@@ -928,7 +961,7 @@ class AcademyRepository(
                 fullName = fullName.trim(),
                 guardianName = guardianName.trim(),
                 dateOfBirth = dateOfBirth.trim(),
-                admissionDate = admissionDate.ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) },
+                admissionDate = effectiveAdmissionDate,
                 gender = gender,
                 contactNumber = contactNumber.trim(),
                 alternateContact = alternateContact.trim(),
@@ -941,7 +974,11 @@ class AcademyRepository(
                 monthlyFee = monthlyFee,
                 feeCategory = feeCategory,
                 isFsEligible = isFsEligible,
-                notes = notes.trim()
+                notes = notes.trim(),
+                photoUri = photoUri.trim(),
+                branchId = resolvedBranch?.id ?: branchId.trim(),
+                branchName = resolvedBranch?.name ?: branchName.trim().ifBlank { "Main Campus" },
+                hifazStartDate = if (isHifz) effectiveAdmissionDate else ""
             )
 
             val adminUid = resolveAdminUidOrNull()
@@ -984,6 +1021,22 @@ class AcademyRepository(
                 }
             }
 
+            if (collectAdmissionFeeNow && admissionFee > 0.0) {
+                val cal = Calendar.getInstance()
+                val monthName = SimpleDateFormat("MMMM", Locale.US).format(cal.time)
+                val yearInt = cal.get(Calendar.YEAR)
+                val dueDay = settings.challanDueDay.coerceIn(1, 28)
+                val dueDateStr = SimpleDateFormat("yyyy-MM-", Locale.US).format(cal.time) + String.format(Locale.US, "%02d", dueDay)
+                generateChallanInternal(
+                    studentId = student.id,
+                    billingMonth = monthName,
+                    billingYear = yearInt,
+                    dueDate = dueDateStr,
+                    admissionFee = admissionFee,
+                    emitAdminSummary = false
+                )
+            }
+
             emitNotification(
                 title = "New Student Admitted • ${student.fullName}",
                 message = "${student.fullName} (${student.admissionNumber}) enrolled in ${student.className}.",
@@ -993,6 +1046,7 @@ class AcademyRepository(
                 targetClassId = student.classId,
                 targetTeacherId = student.teacherId
             )
+            logActivity("ADMISSION", "Student: ${student.fullName}", "Admitted #${student.admissionNumber} in ${student.className}")
 
             Result.success(student)
         } catch (e: Exception) {
@@ -1151,6 +1205,7 @@ class AcademyRepository(
             }
             feePaymentsAndChallansCleanup(studentId)
             feeSabilillahDao.deleteFsByStudentId(studentId)
+            studentPrayerCheckInDao.deleteByStudentId(studentId)
             studentDao.deleteStudentById(studentId)
 
             // Unlink from any Parent Portal account; delete Parent account if no active children remain
@@ -1671,7 +1726,8 @@ class AcademyRepository(
         manzilSummary: String,
         mistakesCount: Int,
         teacherRemarks: String,
-        nextTarget: String
+        nextTarget: String,
+        isLessonCompleted: Boolean = true
     ): Result<QuranProgressRecord> = withContext(Dispatchers.IO) {
         try {
             val student = studentDao.getStudentById(studentId)
@@ -1695,7 +1751,8 @@ class AcademyRepository(
                 manzilSummary = manzilSummary.trim(),
                 mistakesCount = mistakesCount,
                 teacherRemarks = teacherRemarks.trim(),
-                nextTarget = nextTarget.trim()
+                nextTarget = nextTarget.trim(),
+                isLessonCompleted = isLessonCompleted
             )
 
             runCloudMutationOrQueue("QURAN", record.id, "UPSERT") { uid ->
@@ -2439,7 +2496,8 @@ class AcademyRepository(
         billingYear: Int,
         dueDate: String,
         additionalCharges: Double = 0.0,
-        manualDiscount: Double = 0.0
+        manualDiscount: Double = 0.0,
+        admissionFee: Double = 0.0
     ): Result<FeeChallan> = generateChallanInternal(
         studentId = studentId,
         billingMonth = billingMonth,
@@ -2447,6 +2505,7 @@ class AcademyRepository(
         dueDate = dueDate,
         additionalCharges = additionalCharges,
         manualDiscount = manualDiscount,
+        admissionFee = admissionFee,
         emitAdminSummary = true
     )
 
@@ -2457,6 +2516,7 @@ class AcademyRepository(
         dueDate: String,
         additionalCharges: Double = 0.0,
         manualDiscount: Double = 0.0,
+        admissionFee: Double = 0.0,
         emitAdminSummary: Boolean
     ): Result<FeeChallan> = withContext(Dispatchers.IO) {
         try {
@@ -2483,7 +2543,8 @@ class AcademyRepository(
             }
 
             val totalDiscount = manualDiscount + fsAssistance
-            val totalPayable = (student.monthlyFee + additionalCharges + previousUnpaid - totalDiscount).coerceAtLeast(0.0)
+            val cleanAdmFee = admissionFee.coerceAtLeast(0.0)
+            val totalPayable = (student.monthlyFee + cleanAdmFee + additionalCharges + previousUnpaid - totalDiscount).coerceAtLeast(0.0)
 
             val monthIndex = when (billingMonth.lowercase(Locale.US)) {
                 "january" -> "01"; "february" -> "02"; "march" -> "03"; "april" -> "04"
@@ -2492,7 +2553,8 @@ class AcademyRepository(
                 else -> "01"
             }
             val randSuffix = (100..999).random()
-            val challanNumber = "HQA-$billingYear$monthIndex-${student.admissionNumber.takeLast(4)}-$randSuffix"
+            val prefix = settings.challanPrefix.trim().uppercase(Locale.US).ifBlank { "HQA" }.take(6)
+            val challanNumber = "$prefix-$billingYear$monthIndex-${student.admissionNumber.takeLast(4)}-$randSuffix"
 
             val issueDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
@@ -2502,6 +2564,7 @@ class AcademyRepository(
                 studentId = studentId,
                 admissionNumber = student.admissionNumber,
                 studentName = student.fullName,
+                guardianName = student.guardianName,
                 classId = student.classId,
                 className = student.className,
                 billingMonth = billingMonth,
@@ -2509,6 +2572,7 @@ class AcademyRepository(
                 issueDate = issueDate,
                 dueDate = dueDate,
                 monthlyTuitionFee = student.monthlyFee,
+                admissionFee = cleanAdmFee,
                 additionalCharges = additionalCharges,
                 discountAmount = manualDiscount,
                 fsAssistanceAmount = fsAssistance,
@@ -2579,7 +2643,7 @@ class AcademyRepository(
 
     suspend fun updateChallanDetails(challan: FeeChallan): Result<FeeChallan> = withContext(Dispatchers.IO) {
         try {
-            val recomputedTotal = (challan.monthlyTuitionFee + challan.additionalCharges + challan.previousBalance - challan.discountAmount - challan.fsAssistanceAmount)
+            val recomputedTotal = (challan.monthlyTuitionFee + challan.admissionFee + challan.additionalCharges + challan.previousBalance - challan.discountAmount - challan.fsAssistanceAmount)
                 .coerceAtLeast(0.0)
             val recomputedRemaining = (recomputedTotal - challan.amountPaid).coerceAtLeast(0.0)
             val resolvedStatus = when {
@@ -2592,6 +2656,9 @@ class AcademyRepository(
             val updated = challan.copy(
                 billingMonth = challan.billingMonth.trim(),
                 dueDate = challan.dueDate.trim(),
+                guardianName = challan.guardianName.trim().ifBlank {
+                    studentDao.getStudentById(challan.studentId)?.guardianName ?: ""
+                },
                 totalPayable = recomputedTotal,
                 remainingBalance = recomputedRemaining,
                 status = resolvedStatus,
@@ -3095,13 +3162,8 @@ class AcademyRepository(
     fun normalizeMeetingLink(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return ""
-        return if (trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            trimmed
-        } else {
-            "https://$trimmed"
-        }
+        val hostAndPath = trimmed.replace(Regex("^[a-zA-Z]+://"), "")
+        return "https://$hostAndPath"
     }
 
     suspend fun createOrUpdateOnlineClass(
@@ -3322,9 +3384,12 @@ class AcademyRepository(
         if (allOps.isEmpty()) return@withContext 0
 
         val priority = mapOf(
+            "BRANCH" to 1,
+            "COURSE" to 1,
             "CLASS" to 1,
             "TEACHER" to 2,
             "STUDENT" to 3,
+            "STUDENT_HIFAZ" to 4,
             "USER_ACCOUNT" to 4,
             "EXAM" to 5,
             "CHALLAN" to 6,
@@ -3334,14 +3399,21 @@ class AcademyRepository(
             "RECORD_PAYMENT" to 7,
             "FS" to 7,
             "ATTENDANCE" to 8,
+            "TEACHER_ATTENDANCE" to 8,
+            "SCHEDULE" to 8,
             "QURAN" to 8,
             "NAMAZ" to 8,
             "QAIDA" to 8,
             "LEAVE" to 8,
+            "HOMEWORK" to 8,
+            "HOMEWORK_SUBMIT" to 8,
+            "RECITATION" to 8,
+            "RECITATION_REVIEW" to 8,
             "ANNOUNCEMENT" to 8,
             "HOLIDAY" to 8,
             "ONLINE_CLASS" to 8,
             "AI_QUIZ_ATTEMPT" to 9,
+            "ACTIVITY_LOG" to 10,
             "NOTIFICATION" to 10
         )
 
@@ -3609,6 +3681,109 @@ class AcademyRepository(
                     "BOARD_RESULT" -> {
                         buildLocalBoardResultSummary(op.entityId)?.let { summary ->
                             cloud.upsertBoardResultCloud(summary, uid)
+                        }
+                    }
+
+                    "COURSE" -> if (op.operation == "DELETE") {
+                        cloud.deleteCourseCloud(op.entityId)
+                    } else {
+                        courseDao.getCourseById(op.entityId)?.let {
+                            cloud.upsertCourseCloud(it, adminUid)
+                        }
+                    }
+
+                    "BRANCH" -> if (op.operation == "DELETE") {
+                        cloud.deleteBranchCloud(op.entityId)
+                    } else {
+                        branchDao.getBranchById(op.entityId)?.let {
+                            cloud.upsertBranchCloud(it, adminUid)
+                        }
+                    }
+
+                    "SCHEDULE" -> if (op.operation == "DELETE") {
+                        cloud.deleteScheduleCloud(op.entityId)
+                    } else {
+                        scheduleDao.getScheduleById(op.entityId)?.let { sch ->
+                            val role = runCatching {
+                                UserRole.valueOf(json?.optString("actorRole") ?: activePortalRole.name)
+                            }.getOrDefault(activePortalRole)
+                            cloud.upsertScheduleCloud(sch, uid, role)
+                        }
+                    }
+
+                    "TEACHER_ATTENDANCE" -> if (op.operation == "DELETE") {
+                        cloud.deleteTeacherAttendanceCloud(op.entityId)
+                    } else {
+                        teacherAttendanceDao.getAllTeacherAttendance().firstOrNull { it.id == op.entityId }?.let {
+                            cloud.upsertTeacherAttendanceCloud(it, adminUid)
+                        }
+                    }
+
+                    "HOMEWORK" -> if (op.operation == "DELETE") {
+                        cloud.deleteDigitalHomeworkCloud(op.entityId)
+                    } else {
+                        digitalHomeworkDao.getHomeworkById(op.entityId)?.let { hw ->
+                            val role = runCatching {
+                                UserRole.valueOf(json?.optString("actorRole") ?: activePortalRole.name)
+                            }.getOrDefault(activePortalRole)
+                            cloud.upsertDigitalHomeworkCloud(hw, uid, role)
+                        }
+                    }
+
+                    "HOMEWORK_SUBMIT" -> {
+                        cloud.submitDigitalHomeworkParentCloud(
+                            homeworkId = op.entityId,
+                            studentId = json?.optString("studentId").orEmpty(),
+                            studentName = json?.optString("studentName").orEmpty(),
+                            note = json?.optString("note").orEmpty()
+                        )
+                    }
+
+                    "RECITATION" -> if (op.operation == "DELETE") {
+                        cloud.deleteRecitationCloud(op.entityId)
+                    } else {
+                        recitationSubmissionDao.getRecitationById(op.entityId)?.let { rec ->
+                            val role = runCatching {
+                                UserRole.valueOf(json?.optString("actorRole") ?: activePortalRole.name)
+                            }.getOrDefault(activePortalRole)
+                            cloud.upsertRecitationCloud(rec, uid, role)
+                        }
+                    }
+
+                    "RECITATION_REVIEW" -> {
+                        cloud.reviewRecitationCloud(
+                            recitationId = op.entityId,
+                            score = json?.optDouble("score") ?: 0.0,
+                            maxScore = json?.optDouble("maxScore") ?: 10.0,
+                            rating = json?.optString("rating") ?: "GOOD",
+                            teacherFeedback = json?.optString("teacherFeedback").orEmpty(),
+                            reviewedByName = json?.optString("reviewedByName").orEmpty(),
+                            reviewedAt = json?.optLong("reviewedAt") ?: System.currentTimeMillis()
+                        )
+                    }
+
+                    "ACTIVITY_LOG" -> if (op.operation == "DELETE") {
+                        cloud.deleteActivityLogCloud(op.entityId)
+                    } else {
+                        activityLogDao.getAllLogs().firstOrNull { it.id == op.entityId }?.let {
+                            cloud.appendActivityLogCloud(it, uid)
+                        }
+                    }
+
+                    "STUDENT_HIFAZ" -> {
+                        studentDao.getStudentById(op.entityId)?.let { stud ->
+                            cloud.updateStudentHifazCloud(
+                                studentId = stud.id,
+                                hifazStartDate = stud.hifazStartDate,
+                                hifazCompletionDate = stud.hifazCompletionDate,
+                                completedParasCsv = stud.completedParasCsv
+                            )
+                        }
+                    }
+
+                    "STUDENT_PRAYER_CHECKIN" -> {
+                        studentPrayerCheckInDao.getCheckInById(op.entityId)?.let { rec ->
+                            cloud.createStudentPrayerCheckInOnceCloud(rec, uid, failIfAlreadyExists = false)
                         }
                     }
                 }
@@ -4401,7 +4576,7 @@ class AcademyRepository(
         // 11. Sample Exams & Marks (Local/Test Fallback)
         val ex1 = AcademyExam(
             id = "exm_local_test_1",
-            title = "Monthly Tajweed & Sabaq Test",
+            title = "Monthly Tajweed & Sabaq Quiz",
             examType = ExamType.TEST,
             subjectName = "Hifz Sabaq & Tajweed Rules",
             classId = hifzClass1.id,
@@ -4513,5 +4688,1053 @@ class AcademyRepository(
             createdByName = "Nazim-e-Aala"
         )
         onlineClassDao.insertOnlineClasses(listOf(oc1, oc2))
+        ensureDefaultBranchesAndCoursesIfEmpty(syncToCloud = false)
+    }
+
+    // --- Section 5, 19, 14, 4, 12, 17, 18, 20: Courses, Branches, Schedules, Teacher Attendance, Hifaz, Homework, Recitations, Logs, Reports, Backup ---
+
+    suspend fun ensureDefaultBranchesAndCoursesIfEmpty(syncToCloud: Boolean = true) = withContext(Dispatchers.IO) {
+        val adminUid = if (syncToCloud) resolveAdminUidOrNull() else null
+        if (branchDao.getAllBranches().isEmpty()) {
+            val mainBranch = AcademyBranch(
+                id = "branch_main_campus",
+                name = "Main Campus",
+                code = "MAIN",
+                address = settings.address,
+                phone = settings.phone,
+                inChargeName = settings.authorizedSignatory,
+                isMainBranch = true,
+                isActive = true
+            )
+            branchDao.insertBranch(mainBranch)
+            if (syncToCloud && activePortalRole == UserRole.ADMIN && adminUid != null) {
+                runCatching {
+                    runCloudMutationOrQueue("BRANCH", mainBranch.id, "UPSERT") { uid ->
+                        cloudRepo?.upsertBranchCloud(mainBranch, adminUid ?: uid)
+                    }
+                }
+            }
+        }
+        if (courseDao.getAllCourses().isEmpty()) {
+            val defaultCourses = listOf(
+                AcademyCourse(
+                    id = "course_nazra_tajweed",
+                    name = "Nazra With Tajweed",
+                    description = "Complete Quran Nazra recitation with Makharij and Tajweed rules.",
+                    durationMonths = 12,
+                    courseFee = 3500.0
+                ),
+                AcademyCourse(
+                    id = "course_hifz_ul_quran",
+                    name = "Hifz",
+                    description = "Complete 30 Para Hifz-ul-Quran with daily Sabaq, Sabqi & Manzil.",
+                    durationMonths = 36,
+                    courseFee = 4500.0
+                ),
+                AcademyCourse(
+                    id = "course_madni_qaida",
+                    name = "Madni Qaida & Duas",
+                    description = "Foundation Arabic alphabet, Harakaat, Masnoon Duas & Namaz.",
+                    durationMonths = 6,
+                    courseFee = 3000.0
+                )
+            )
+            courseDao.insertCourses(defaultCourses)
+            if (syncToCloud && activePortalRole == UserRole.ADMIN && adminUid != null) {
+                defaultCourses.forEach { c ->
+                    runCatching {
+                        runCloudMutationOrQueue("COURSE", c.id, "UPSERT") { uid ->
+                            cloudRepo?.upsertCourseCloud(c, adminUid ?: uid)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun saveCourse(
+        existingId: String? = null,
+        name: String,
+        description: String,
+        durationMonths: Int,
+        courseFee: Double,
+        assignedTeacherId: String = "",
+        isActive: Boolean = true
+    ): Result<AcademyCourse> = withContext(Dispatchers.IO) {
+        try {
+            val cleanName = name.trim()
+            if (cleanName.isBlank()) return@withContext Result.failure(IllegalArgumentException("Course name is required."))
+            val teacher = if (assignedTeacherId.isNotBlank()) teacherDao.getTeacherById(assignedTeacherId) else null
+            val existing = existingId?.let { courseDao.getCourseById(it) }
+            val course = AcademyCourse(
+                id = existing?.id ?: FirestoreCloudMappers.sanitizeId("crs_${UUID.randomUUID().toString().take(12)}"),
+                name = cleanName,
+                description = description.trim(),
+                durationMonths = durationMonths.coerceIn(1, 120),
+                courseFee = courseFee.coerceIn(0.0, 500000.0),
+                assignedTeacherId = teacher?.id ?: "",
+                assignedTeacherName = teacher?.fullName ?: "",
+                isActive = isActive,
+                createdAt = existing?.createdAt ?: System.currentTimeMillis()
+            )
+            val adminUid = resolveAdminUidOrNull()
+            runCloudMutationOrQueue("COURSE", course.id, "UPSERT") { uid ->
+                cloudRepo?.upsertCourseCloud(course, adminUid ?: uid)
+            }
+            courseDao.insertCourse(course)
+            logActivity(if (existing == null) "CREATE" else "UPDATE", "Course: ${course.name}", "Fee Rs. ${course.courseFee.toInt()}, ${course.durationMonths}m")
+            Result.success(course)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCourse(courseId: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val existing = courseDao.getCourseById(courseId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Course not found."))
+            runCloudMutationOrQueue("COURSE", existing.id, "DELETE") {
+                cloudRepo?.deleteCourseCloud(existing.id)
+            }
+            courseDao.deleteCourseById(existing.id)
+            logActivity("DELETE", "Course: ${existing.name}", "Removed course record")
+            Result.success(existing.name)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveBranch(
+        existingId: String? = null,
+        name: String,
+        code: String,
+        address: String,
+        phone: String,
+        inChargeName: String,
+        isMainBranch: Boolean,
+        isActive: Boolean = true
+    ): Result<AcademyBranch> = withContext(Dispatchers.IO) {
+        try {
+            val cleanName = name.trim()
+            if (cleanName.isBlank()) return@withContext Result.failure(IllegalArgumentException("Branch name is required."))
+            val existing = existingId?.let { branchDao.getBranchById(it) }
+            val branch = AcademyBranch(
+                id = existing?.id ?: FirestoreCloudMappers.sanitizeId("br_${UUID.randomUUID().toString().take(12)}"),
+                name = cleanName,
+                code = code.trim().uppercase(Locale.US).ifBlank { cleanName.take(4).uppercase(Locale.US) },
+                address = address.trim(),
+                phone = phone.trim(),
+                inChargeName = inChargeName.trim(),
+                isMainBranch = isMainBranch,
+                isActive = isActive,
+                createdAt = existing?.createdAt ?: System.currentTimeMillis()
+            )
+            val adminUid = resolveAdminUidOrNull()
+            runCloudMutationOrQueue("BRANCH", branch.id, "UPSERT") { uid ->
+                cloudRepo?.upsertBranchCloud(branch, adminUid ?: uid)
+            }
+            branchDao.insertBranch(branch)
+            logActivity(if (existing == null) "CREATE" else "UPDATE", "Branch: ${branch.name}", "Code ${branch.code}")
+            Result.success(branch)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteBranch(branchId: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val existing = branchDao.getBranchById(branchId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Branch not found."))
+            runCloudMutationOrQueue("BRANCH", existing.id, "DELETE") {
+                cloudRepo?.deleteBranchCloud(existing.id)
+            }
+            branchDao.deleteBranchById(existing.id)
+            logActivity("DELETE", "Branch: ${existing.name}", "Removed branch")
+            Result.success(existing.name)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveSchedule(
+        existingId: String? = null,
+        classId: String,
+        dayOfWeek: String,
+        startTime: String,
+        endTime: String,
+        subjectOrHalaqah: String,
+        teacherId: String = "",
+        teacherName: String = "",
+        isRescheduled: Boolean = false,
+        rescheduleNote: String = ""
+    ): Result<ScheduleItem> = withContext(Dispatchers.IO) {
+        try {
+            val cls = classDao.getClassById(classId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Please select a valid class."))
+            if (subjectOrHalaqah.trim().isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Subject or Halaqah title is required."))
+            }
+            val existing = existingId?.let { scheduleDao.getScheduleById(it) }
+            val resolvedTeacherId = teacherId.ifBlank { cls.assignedTeacherId }
+            val resolvedTeacherName = teacherName.ifBlank { cls.assignedTeacherName }
+            val item = ScheduleItem(
+                id = existing?.id ?: FirestoreCloudMappers.sanitizeId("sch_${UUID.randomUUID().toString().take(12)}"),
+                classId = cls.id,
+                className = cls.name,
+                dayOfWeek = dayOfWeek.trim().ifBlank { "Mon - Sat" },
+                startTime = startTime.trim().ifBlank { "07:30 AM" },
+                endTime = endTime.trim().ifBlank { "09:30 AM" },
+                subjectOrHalaqah = subjectOrHalaqah.trim(),
+                teacherName = resolvedTeacherName,
+                teacherId = resolvedTeacherId,
+                isRescheduled = isRescheduled,
+                rescheduleNote = rescheduleNote.trim(),
+                updatedAt = System.currentTimeMillis()
+            )
+            val payload = JSONObject().put("actorRole", activePortalRole.name).toString()
+            runCloudMutationOrQueue("SCHEDULE", item.id, "UPSERT", payload) { uid ->
+                cloudRepo?.upsertScheduleCloud(item, uid, activePortalRole)
+            }
+            scheduleDao.insertSchedule(item)
+            if (isRescheduled) {
+                emitNotification(
+                    title = "Class Rescheduled • ${cls.name}",
+                    message = "${item.subjectOrHalaqah} moved to ${item.dayOfWeek} (${item.startTime} - ${item.endTime}). ${item.rescheduleNote}".trim(),
+                    category = NotificationCategory.GENERAL,
+                    targetRoles = "ADMIN,TEACHER,PARENT",
+                    targetClassId = cls.id,
+                    targetTeacherId = resolvedTeacherId
+                )
+            }
+            logActivity(if (isRescheduled) "RESCHEDULE" else "SCHEDULE", "Timetable: ${cls.name}", "${item.subjectOrHalaqah} (${item.dayOfWeek} ${item.startTime}-${item.endTime})")
+            Result.success(item)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSchedule(scheduleId: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val existing = scheduleDao.getScheduleById(scheduleId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Schedule item not found."))
+            runCloudMutationOrQueue("SCHEDULE", existing.id, "DELETE") {
+                cloudRepo?.deleteScheduleCloud(existing.id)
+            }
+            scheduleDao.deleteScheduleById(existing.id)
+            logActivity("DELETE", "Timetable: ${existing.subjectOrHalaqah}", "Removed slot from ${existing.className}")
+            Result.success(existing.subjectOrHalaqah)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveTeacherAttendance(
+        teacherId: String,
+        date: String,
+        status: AttendanceStatus,
+        remarks: String,
+        markedByName: String = activeActorName
+    ): Result<TeacherAttendanceRecord> = withContext(Dispatchers.IO) {
+        try {
+            val teacher = teacherDao.getTeacherById(teacherId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Teacher not found."))
+            val cleanDate = date.trim().ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+            val existing = teacherAttendanceDao.getByTeacherAndDate(teacher.id, cleanDate)
+            val record = TeacherAttendanceRecord(
+                id = existing?.id ?: FirestoreCloudMappers.sanitizeId("tatt_${teacher.id}_${cleanDate}"),
+                date = cleanDate,
+                teacherId = teacher.id,
+                teacherName = teacher.fullName,
+                status = status,
+                remarks = remarks.trim(),
+                markedByName = markedByName.ifBlank { "Administration" },
+                timestamp = System.currentTimeMillis()
+            )
+            val adminUid = resolveAdminUidOrNull()
+            runCloudMutationOrQueue("TEACHER_ATTENDANCE", record.id, "UPSERT") { uid ->
+                cloudRepo?.upsertTeacherAttendanceCloud(record, adminUid ?: uid)
+            }
+            teacherAttendanceDao.insertRecord(record)
+            logActivity("TEACHER_ATTENDANCE", teacher.fullName, "$cleanDate marked ${status.name}")
+            Result.success(record)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveDigitalHomework(
+        existingId: String? = null,
+        title: String,
+        description: String,
+        homeworkType: String,
+        classId: String,
+        dueDate: String,
+        teacherFeedback: String = "",
+        status: String = "ASSIGNED"
+    ): Result<DigitalHomework> = withContext(Dispatchers.IO) {
+        try {
+            if (title.trim().isBlank()) return@withContext Result.failure(IllegalArgumentException("Homework title is required."))
+            val cls = classDao.getClassById(classId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Please select a valid class."))
+            val existing = existingId?.let { digitalHomeworkDao.getHomeworkById(it) }
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val hw = DigitalHomework(
+                id = existing?.id ?: FirestoreCloudMappers.sanitizeId("hw_${UUID.randomUUID().toString().take(12)}"),
+                title = title.trim(),
+                description = description.trim().ifBlank { title.trim() },
+                homeworkType = homeworkType.trim().ifBlank { "Quran Sabaq / Tajweed" },
+                classId = cls.id,
+                className = cls.name,
+                teacherId = existing?.teacherId?.ifBlank { cls.assignedTeacherId } ?: cls.assignedTeacherId,
+                teacherName = existing?.teacherName?.ifBlank { cls.assignedTeacherName } ?: cls.assignedTeacherName.ifBlank { activeActorName },
+                dueDate = dueDate.trim().ifBlank { today },
+                assignedDate = existing?.assignedDate?.ifBlank { today } ?: today,
+                status = if (existing == null) "ASSIGNED" else status,
+                parentSubmitted = existing?.parentSubmitted ?: false,
+                parentSubmissionNote = existing?.parentSubmissionNote ?: "",
+                submittedByStudentId = existing?.submittedByStudentId ?: "",
+                submittedByStudentName = existing?.submittedByStudentName ?: "",
+                teacherFeedback = teacherFeedback.trim(),
+                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis()
+            )
+            val payload = JSONObject().put("actorRole", activePortalRole.name).toString()
+            runCloudMutationOrQueue("HOMEWORK", hw.id, "UPSERT", payload) { uid ->
+                cloudRepo?.upsertDigitalHomeworkCloud(hw, uid, activePortalRole)
+            }
+            digitalHomeworkDao.insertHomework(hw)
+            if (existing == null) {
+                emitNotification(
+                    title = "New Homework • ${cls.name}",
+                    message = "${hw.title} (${hw.homeworkType}) due by ${hw.dueDate}.",
+                    category = NotificationCategory.GENERAL,
+                    targetRoles = "ADMIN,TEACHER,PARENT",
+                    targetClassId = cls.id,
+                    targetTeacherId = cls.assignedTeacherId
+                )
+            }
+            logActivity(if (existing == null) "CREATE" else "UPDATE", "Homework: ${hw.title}", "${cls.name} (${hw.status})")
+            Result.success(hw)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitHomeworkAsParent(
+        homeworkId: String,
+        studentId: String,
+        note: String
+    ): Result<DigitalHomework> = withContext(Dispatchers.IO) {
+        try {
+            val existing = digitalHomeworkDao.getHomeworkById(homeworkId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Homework not found."))
+            val student = studentDao.getStudentById(studentId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Student not found."))
+            val payload = JSONObject()
+                .put("studentId", student.id)
+                .put("studentName", student.fullName)
+                .put("note", note.trim())
+                .toString()
+            runCloudMutationOrQueue("HOMEWORK_SUBMIT", existing.id, "UPDATE", payload) {
+                cloudRepo?.submitDigitalHomeworkParentCloud(existing.id, student.id, student.fullName, note.trim())
+            }
+            val updated = existing.copy(
+                status = "SUBMITTED",
+                parentSubmitted = true,
+                parentSubmissionNote = note.trim(),
+                submittedByStudentId = student.id,
+                submittedByStudentName = student.fullName,
+                updatedAt = System.currentTimeMillis()
+            )
+            digitalHomeworkDao.insertHomework(updated)
+            emitNotification(
+                title = "Homework Submitted • ${student.fullName}",
+                message = "${student.fullName} submitted '${updated.title}'.",
+                category = NotificationCategory.GENERAL,
+                targetRoles = "ADMIN,TEACHER",
+                targetStudentId = student.id,
+                targetClassId = updated.classId,
+                targetTeacherId = updated.teacherId
+            )
+            Result.success(updated)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDigitalHomework(homeworkId: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val existing = digitalHomeworkDao.getHomeworkById(homeworkId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Homework not found."))
+            runCloudMutationOrQueue("HOMEWORK", existing.id, "DELETE") {
+                cloudRepo?.deleteDigitalHomeworkCloud(existing.id)
+            }
+            digitalHomeworkDao.deleteHomeworkById(existing.id)
+            Result.success(existing.title)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitRecitation(
+        studentId: String,
+        surahName: String,
+        juzNumber: Int,
+        ayatRange: String,
+        durationSeconds: Int,
+        localAudioPath: String,
+        notes: String
+    ): Result<QuranRecitationSubmission> = withContext(Dispatchers.IO) {
+        try {
+            val student = studentDao.getStudentById(studentId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Student not found."))
+            if (surahName.trim().isBlank()) return@withContext Result.failure(IllegalArgumentException("Surah name is required."))
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val now = System.currentTimeMillis()
+            val item = QuranRecitationSubmission(
+                id = FirestoreCloudMappers.sanitizeId("rec_${UUID.randomUUID().toString().take(12)}"),
+                studentId = student.id,
+                studentName = student.fullName,
+                admissionNumber = student.admissionNumber,
+                classId = student.classId.ifBlank { "unassigned_class" },
+                className = student.className.ifBlank { "Halaqah" },
+                surahName = surahName.trim(),
+                juzNumber = juzNumber.coerceIn(1, 30),
+                ayatRange = ayatRange.trim().ifBlank { "1-7" },
+                durationSeconds = durationSeconds.coerceIn(0, 3600),
+                localAudioPath = localAudioPath.trim(),
+                notes = notes.trim(),
+                status = "SUBMITTED",
+                score = 0.0,
+                maxScore = 10.0,
+                rating = "GOOD",
+                submittedDate = today,
+                submittedAt = now,
+                reviewedAt = 0L
+            )
+            val payload = JSONObject().put("actorRole", activePortalRole.name).toString()
+            runCloudMutationOrQueue("RECITATION", item.id, "UPSERT", payload) { uid ->
+                cloudRepo?.upsertRecitationCloud(item, uid, activePortalRole)
+            }
+            recitationSubmissionDao.insertRecitation(item)
+            emitNotification(
+                title = "Tilawat Recording Submitted • ${student.fullName}",
+                message = "${student.fullName} recorded ${item.surahName} (Ayat ${item.ayatRange}, ${item.durationSeconds}s) for teacher review.",
+                category = NotificationCategory.QURAN_LOG,
+                targetRoles = "ADMIN,TEACHER",
+                targetStudentId = student.id,
+                targetClassId = student.classId,
+                targetTeacherId = student.teacherId
+            )
+            logActivity("RECITATION_SUBMIT", student.fullName, "${item.surahName} Ayat ${item.ayatRange}")
+            Result.success(item)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reviewRecitation(
+        recitationId: String,
+        score: Double,
+        maxScore: Double,
+        rating: String,
+        teacherFeedback: String,
+        reviewedByName: String = activeActorName
+    ): Result<QuranRecitationSubmission> = withContext(Dispatchers.IO) {
+        try {
+            val existing = recitationSubmissionDao.getRecitationById(recitationId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Recitation submission not found."))
+            val now = System.currentTimeMillis()
+            val cleanRating = rating.trim().uppercase(Locale.US)
+            val cleanScore = score.coerceIn(0.0, maxScore.coerceAtLeast(1.0))
+            val payload = JSONObject()
+                .put("score", cleanScore)
+                .put("maxScore", maxScore.coerceIn(1.0, 100.0))
+                .put("rating", cleanRating)
+                .put("teacherFeedback", teacherFeedback.trim())
+                .put("reviewedByName", reviewedByName.ifBlank { "Teacher" })
+                .put("reviewedAt", now)
+                .toString()
+            runCloudMutationOrQueue("RECITATION_REVIEW", existing.id, "REVIEW", payload) {
+                cloudRepo?.reviewRecitationCloud(
+                    recitationId = existing.id,
+                    score = cleanScore,
+                    maxScore = maxScore.coerceIn(1.0, 100.0),
+                    rating = cleanRating,
+                    teacherFeedback = teacherFeedback.trim(),
+                    reviewedByName = reviewedByName.ifBlank { "Teacher" },
+                    reviewedAt = now
+                )
+            }
+            val updated = existing.copy(
+                status = "REVIEWED",
+                score = cleanScore,
+                maxScore = maxScore.coerceIn(1.0, 100.0),
+                rating = cleanRating,
+                teacherFeedback = teacherFeedback.trim(),
+                reviewedByName = reviewedByName.ifBlank { "Teacher" },
+                reviewedAt = now
+            )
+            recitationSubmissionDao.insertRecitation(updated)
+            emitNotification(
+                title = "Tilawat Reviewed • ${updated.studentName}",
+                message = "${updated.surahName}: Score ${updated.score.toInt()}/${updated.maxScore.toInt()} (${updated.rating}) • ${updated.teacherFeedback}".trim(),
+                category = NotificationCategory.QURAN_LOG,
+                targetRoles = "ADMIN,TEACHER,PARENT",
+                targetStudentId = updated.studentId,
+                targetClassId = updated.classId
+            )
+            logActivity("RECITATION_REVIEW", updated.studentName, "${updated.surahName} scored ${updated.score}/${updated.maxScore}")
+            Result.success(updated)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRecitation(recitationId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val existing = recitationSubmissionDao.getRecitationById(recitationId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Recitation not found."))
+            runCloudMutationOrQueue("RECITATION", existing.id, "DELETE") {
+                cloudRepo?.deleteRecitationCloud(existing.id)
+            }
+            recitationSubmissionDao.deleteRecitationById(existing.id)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateStudentHifaz(
+        studentId: String,
+        hifazStartDate: String,
+        hifazCompletionDate: String,
+        completedParasCsv: String
+    ): Result<Student> = withContext(Dispatchers.IO) {
+        try {
+            val existing = studentDao.getStudentById(studentId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Student not found."))
+            val normalizedCsv = completedParasCsv.split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+                .filter { it in 1..30 }
+                .distinct()
+                .sorted()
+                .joinToString(",")
+            val updated = existing.copy(
+                hifazStartDate = hifazStartDate.trim(),
+                hifazCompletionDate = hifazCompletionDate.trim(),
+                completedParasCsv = normalizedCsv,
+                updatedAt = System.currentTimeMillis()
+            )
+            runCloudMutationOrQueue("STUDENT_HIFAZ", updated.id, "UPDATE") {
+                cloudRepo?.updateStudentHifazCloud(
+                    studentId = updated.id,
+                    hifazStartDate = updated.hifazStartDate,
+                    hifazCompletionDate = updated.hifazCompletionDate,
+                    completedParasCsv = updated.completedParasCsv
+                )
+            }
+            studentDao.updateStudent(updated)
+            val paraCount = if (normalizedCsv.isBlank()) 0 else normalizedCsv.split(",").size
+            emitNotification(
+                title = "Hifaz Progress Updated • ${updated.fullName}",
+                message = "$paraCount/30 Paras Completed.${if (updated.hifazCompletionDate.isNotBlank()) " Completion Date: ${updated.hifazCompletionDate}." else ""}",
+                category = NotificationCategory.QURAN_LOG,
+                targetRoles = "ADMIN,TEACHER,PARENT",
+                targetStudentId = updated.id,
+                targetClassId = updated.classId,
+                targetTeacherId = updated.teacherId
+            )
+            logActivity("HIFAZ_UPDATE", updated.fullName, "$paraCount/30 Paras updated")
+            Result.success(updated)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun changeOwnPassword(
+        username: String,
+        currentPassword: String,
+        newPassword: String,
+        cloudProfile: com.example.data.remote.CloudUserProfile?
+    ): Result<com.example.data.remote.CloudUserProfile?> = withContext(Dispatchers.IO) {
+        try {
+            val cleanUser = username.trim()
+            val cleanCurr = currentPassword.trim()
+            val cleanNew = newPassword.trim()
+            if (cleanNew.length < 4) {
+                return@withContext Result.failure(IllegalArgumentException("New password must be at least 4 characters."))
+            }
+            val uid = currentCloudUid()
+            val cloud = cloudRepo
+            if (cloud != null && uid != null && cloudProfile != null) {
+                if (!isCloudNetworkAvailable()) {
+                    return@withContext Result.failure(IllegalStateException("Internet connection is required to change your cloud password."))
+                }
+                val res = cloud.changeOwnPasswordCloud(uid, cleanUser, cleanCurr, cleanNew, cloudProfile)
+                if (res.isFailure) {
+                    return@withContext Result.failure(res.exceptionOrNull() ?: IllegalStateException("Password change failed."))
+                }
+                val updatedProfile = res.getOrThrow()
+                userDao.getUserByUsername(cleanUser)?.let { localAcc ->
+                    userDao.insertUser(localAcc.copy(password = cleanNew))
+                }
+                logActivity("PASSWORD_CHANGE", cleanUser, "Portal user rotated own password", updatedProfile.displayName, updatedProfile.role.name)
+                return@withContext Result.success(updatedProfile)
+            }
+
+            // Local/Unit-test fallback
+            val localUser = userDao.getUserByLoginId(cleanUser)
+                ?: return@withContext Result.failure(IllegalArgumentException("Account '$cleanUser' not found."))
+            if (localUser.password.trim() != cleanCurr) {
+                return@withContext Result.failure(IllegalArgumentException("Current password is incorrect."))
+            }
+            userDao.updateUser(localUser.copy(password = cleanNew))
+            logActivity("PASSWORD_CHANGE", cleanUser, "Password changed locally", localUser.name, localUser.role.name)
+            Result.success(null)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun logActivity(
+        actionType: String,
+        targetEntity: String,
+        details: String,
+        actorNameOverride: String = activeActorName,
+        actorRoleOverride: String = activePortalRole.name
+    ) = withContext(Dispatchers.IO) {
+        val log = ActivityLogRecord(
+            id = FirestoreCloudMappers.sanitizeId("log_${UUID.randomUUID().toString().take(12)}"),
+            actorName = actorNameOverride.trim().ifBlank { "Portal User" },
+            actorRole = actorRoleOverride.trim().ifBlank { "ADMIN" },
+            actionType = actionType.trim().ifBlank { "UPDATE" },
+            targetEntity = targetEntity.trim().ifBlank { "ACADEMY" },
+            details = details.trim(),
+            timestamp = System.currentTimeMillis()
+        )
+        runCatching { activityLogDao.insertLog(log) }
+        runCatching {
+            runCloudMutationOrQueue("ACTIVITY_LOG", log.id, "UPSERT") { uid ->
+                cloudRepo?.appendActivityLogCloud(log, uid)
+            }
+        }
+    }
+
+    suspend fun deleteActivityLog(logId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            runCloudMutationOrQueue("ACTIVITY_LOG", logId, "DELETE") {
+                cloudRepo?.deleteActivityLogCloud(logId)
+            }
+            activityLogDao.deleteLogById(logId)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun exportReportCsv(reportType: String): String = withContext(Dispatchers.IO) {
+        fun esc(v: Any?): String {
+            val s = v?.toString().orEmpty().replace("\"", "\"\"")
+            return "\"$s\""
+        }
+        val students = studentDao.getAllStudents()
+        val teachers = teacherDao.getAllTeachers()
+        val attendance = attendanceDao.getAllAttendance()
+        val progress = quranProgressDao.getAllProgress()
+        val challans = feeChallanDao.getAllChallans()
+        val payments = feePaymentDao.getAllPayments()
+        val courses = courseDao.getAllCourses()
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val monthPrefix = today.take(7)
+
+        when (reportType.uppercase(Locale.US)) {
+            "DAILY_ATTENDANCE" -> buildString {
+                appendLine("Date,RollNo,Student,Class,Status,Remarks")
+                attendance.filter { it.date == today }.forEach {
+                    appendLine(listOf(it.date, it.admissionNumber, it.studentName, it.className, it.status.name, it.remarks).joinToString(",") { c -> esc(c) })
+                }
+            }
+            "MONTHLY_ATTENDANCE" -> buildString {
+                appendLine("RollNo,Student,Class,Present,Absent,Leave,Late,AttendancePercent")
+                val monthAtt = attendance.filter { it.date.startsWith(monthPrefix) }
+                students.forEach { st ->
+                    val recs = monthAtt.filter { it.studentId == st.id }
+                    val p = recs.count { it.status == AttendanceStatus.PRESENT }
+                    val a = recs.count { it.status == AttendanceStatus.ABSENT }
+                    val l = recs.count { it.status == AttendanceStatus.LEAVE }
+                    val lt = recs.count { it.status == AttendanceStatus.LATE }
+                    val pct = if (recs.isNotEmpty()) ((p + lt) * 100.0 / recs.size).toInt() else 0
+                    appendLine(listOf(st.admissionNumber, st.fullName, st.className, p, a, l, lt, "$pct%").joinToString(",") { c -> esc(c) })
+                }
+            }
+            "STUDENT_PROGRESS" -> buildString {
+                appendLine("Date,RollNo,Student,Juz,Surah,Ayat,Rating,Completed,Mistakes,Remarks")
+                progress.forEach { r ->
+                    appendLine(listOf(r.date, r.admissionNumber, r.studentName, r.juzNumber, r.surahName, "${r.sabaqAyatStart}-${r.sabaqAyatEnd}", r.sabaqRating.name, r.isLessonCompleted, r.mistakesCount, r.teacherRemarks).joinToString(",") { c -> esc(c) })
+                }
+            }
+            "TEACHER_PERFORMANCE" -> buildString {
+                appendLine("Teacher,Classes,TotalStudents,AttendanceLogsCount,QuranLogsCount,TeacherPresentDays")
+                val tAtt = teacherAttendanceDao.getAllTeacherAttendance()
+                teachers.forEach { t ->
+                    val studCount = students.count { it.teacherId == t.id }
+                    val qCount = progress.count { it.teacherId == t.id }
+                    val aCount = attendance.count { it.markedByTeacherId == t.id }
+                    val pDays = tAtt.count { it.teacherId == t.id && it.status == AttendanceStatus.PRESENT }
+                    appendLine(listOf(t.fullName, t.assignedClasses, studCount, aCount, qCount, pDays).joinToString(",") { c -> esc(c) })
+                }
+            }
+            "MONTHLY_FEE" -> buildString {
+                appendLine("ReceiptNo,ChallanNo,Student,PaymentDate,Method,AmountPKR")
+                payments.forEach { p ->
+                    appendLine(listOf(p.receiptNumber, p.challanNumber, p.studentName, p.paymentDate, p.paymentMethod, p.amount).joinToString(",") { c -> esc(c) })
+                }
+            }
+            "PENDING_FEE" -> buildString {
+                appendLine("ChallanNo,RollNo,Student,FatherName,Month,DueDate,TotalPayable,Paid,Remaining,Status")
+                challans.filter { it.remainingBalance > 0 }.forEach { ch ->
+                    appendLine(listOf(ch.challanNumber, ch.admissionNumber, ch.studentName, ch.guardianName, "${ch.billingMonth} ${ch.billingYear}", ch.dueDate, ch.totalPayable, ch.amountPaid, ch.remainingBalance, ch.status.name).joinToString(",") { c -> esc(c) })
+                }
+            }
+            "ADMISSION" -> buildString {
+                appendLine("RollNo,StudentName,FatherName,Course,Class,Branch,AdmissionDate,MonthlyFee,Status,Contact")
+                students.forEach { st ->
+                    appendLine(listOf(st.admissionNumber, st.fullName, st.guardianName, st.quranLevel, st.className, st.branchName, st.admissionDate, st.monthlyFee, st.status.name, st.contactNumber).joinToString(",") { c -> esc(c) })
+                }
+            }
+            "COURSE_WISE" -> buildString {
+                appendLine("Course,DurationMonths,CourseFee,AssignedTeacher,EnrolledStudents")
+                courses.forEach { crs ->
+                    val enrolled = students.count { it.quranLevel.contains(crs.name, ignoreCase = true) }
+                    appendLine(listOf(crs.name, crs.durationMonths, crs.courseFee, crs.assignedTeacherName, enrolled).joinToString(",") { c -> esc(c) })
+                }
+            }
+            "STUDENT_NAMAZ_REPORT" -> buildString {
+                val checkIns = studentPrayerCheckInDao.getAllCheckIns()
+                val calDay = today.split("-").getOrNull(2)?.toIntOrNull()?.coerceIn(1, 31) ?: 1
+                appendLine("RollNo,Student,Class,TodayFajr,TodayDhuhr,TodayAsr,TodayMaghrib,TodayIsha,TodayTotal,MonthPrayedCount,MonthAdherencePercent")
+                students.filter { it.status != StudentStatus.WITHDRAWN }.forEach { st ->
+                    val stCheckIns = checkIns.filter { it.studentId == st.id }
+                    val todayKeys = stCheckIns.filter { it.date == today }.map { it.prayerKey }.toSet()
+                    val f = if ("FAJR" in todayKeys) "YES" else "-"
+                    val d = if ("DHUHR" in todayKeys) "YES" else "-"
+                    val a = if ("ASR" in todayKeys) "YES" else "-"
+                    val m = if ("MAGHRIB" in todayKeys) "YES" else "-"
+                    val i = if ("ISHA" in todayKeys) "YES" else "-"
+                    val monthCnt = stCheckIns.count { it.date.startsWith(monthPrefix) }
+                    val pct = ((monthCnt * 100.0) / (calDay * 5).coerceAtLeast(1)).toInt().coerceIn(0, 100)
+                    appendLine(listOf(st.admissionNumber, st.fullName, st.className, f, d, a, m, i, "${todayKeys.size}/5", monthCnt, "$pct%").joinToString(",") { c -> esc(c) })
+                }
+            }
+            else -> buildString { // HIFAZ_COMPLETION
+                appendLine("RollNo,StudentName,FatherName,StartDate,CompletionDate,CompletedParasCount,CompletedParas,Status")
+                students.filter { it.quranLevel.contains("Hifz", ignoreCase = true) || it.completedParasCsv.isNotBlank() }.forEach { st ->
+                    val cnt = if (st.completedParasCsv.isBlank()) 0 else st.completedParasCsv.split(",").filter { it.isNotBlank() }.size
+                    appendLine(listOf(st.admissionNumber, st.fullName, st.guardianName, st.hifazStartDate, st.hifazCompletionDate, "$cnt/30", st.completedParasCsv, st.status.name).joinToString(",") { c -> esc(c) })
+                }
+            }
+        }
+    }
+
+    suspend fun importStudentsFromCsv(csvText: String): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            val lines = csvText.lines().map { it.trim() }.filter { it.isNotBlank() }
+            if (lines.isEmpty()) return@withContext Result.failure(IllegalArgumentException("CSV file is empty."))
+            var imported = 0
+            val defaultClass = classDao.getAllClasses().firstOrNull()
+            for ((idx, line) in lines.withIndex()) {
+                val cols = line.split(",").map { it.trim().trim('"') }
+                if (idx == 0 && (cols.firstOrNull()?.contains("name", ignoreCase = true) == true || cols.firstOrNull()?.contains("roll", ignoreCase = true) == true)) {
+                    continue
+                }
+                val name = cols.getOrNull(0).orEmpty()
+                val father = cols.getOrNull(1).orEmpty().ifBlank { "Guardian" }
+                val contact = cols.getOrNull(2).orEmpty().ifBlank { "03000000000" }
+                val course = cols.getOrNull(3).orEmpty().ifBlank { "Nazra with Tajweed" }
+                val fee = cols.getOrNull(4)?.toDoubleOrNull() ?: 3500.0
+                if (name.isBlank()) continue
+                val res = admitStudent(
+                    fullName = name,
+                    guardianName = father,
+                    dateOfBirth = "",
+                    admissionDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
+                    gender = "Male",
+                    contactNumber = contact,
+                    alternateContact = "",
+                    address = cols.getOrNull(5).orEmpty(),
+                    classId = defaultClass?.id ?: "unassigned_class",
+                    className = defaultClass?.name ?: "Unassigned",
+                    teacherId = defaultClass?.assignedTeacherId ?: "",
+                    teacherName = defaultClass?.assignedTeacherName ?: "",
+                    quranLevel = course,
+                    monthlyFee = fee,
+                    feeCategory = "Regular",
+                    isFsEligible = false,
+                    notes = "Imported via CSV"
+                )
+                if (res.isSuccess) imported++
+            }
+            Result.success(imported)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun exportFullBackupJson(): String = withContext(Dispatchers.IO) {
+        val root = JSONObject()
+        root.put("version", 10)
+        root.put("exportedAt", System.currentTimeMillis())
+        root.put("academyName", settings.academyName)
+
+        val coursesArr = JSONArray()
+        courseDao.getAllCourses().forEach { c ->
+            coursesArr.put(JSONObject().put("id", c.id).put("name", c.name).put("description", c.description).put("durationMonths", c.durationMonths).put("courseFee", c.courseFee).put("assignedTeacherId", c.assignedTeacherId).put("assignedTeacherName", c.assignedTeacherName).put("isActive", c.isActive))
+        }
+        root.put("courses", coursesArr)
+
+        val branchesArr = JSONArray()
+        branchDao.getAllBranches().forEach { b ->
+            branchesArr.put(JSONObject().put("id", b.id).put("name", b.name).put("code", b.code).put("address", b.address).put("phone", b.phone).put("inChargeName", b.inChargeName).put("isMainBranch", b.isMainBranch).put("isActive", b.isActive))
+        }
+        root.put("branches", branchesArr)
+
+        val classesArr = JSONArray()
+        classDao.getAllClasses().forEach { c ->
+            classesArr.put(JSONObject().put("id", c.id).put("name", c.name).put("section", c.section).put("roomNumber", c.roomNumber).put("capacity", c.capacity).put("assignedTeacherId", c.assignedTeacherId).put("assignedTeacherName", c.assignedTeacherName).put("scheduleInfo", c.scheduleInfo))
+        }
+        root.put("classes", classesArr)
+
+        val teachersArr = JSONArray()
+        teacherDao.getAllTeachers().forEach { t ->
+            teachersArr.put(JSONObject().put("id", t.id).put("fullName", t.fullName).put("contactNumber", t.contactNumber).put("email", t.email).put("address", t.address).put("assignedClasses", t.assignedClasses).put("assignedClassIds", t.assignedClassIds).put("joiningDate", t.joiningDate).put("notes", t.notes))
+        }
+        root.put("teachers", teachersArr)
+
+        val studentsArr = JSONArray()
+        studentDao.getAllStudents().forEach { s ->
+            studentsArr.put(JSONObject().put("id", s.id).put("admissionNumber", s.admissionNumber).put("fullName", s.fullName).put("guardianName", s.guardianName).put("dateOfBirth", s.dateOfBirth).put("admissionDate", s.admissionDate).put("gender", s.gender).put("contactNumber", s.contactNumber).put("address", s.address).put("classId", s.classId).put("className", s.className).put("teacherId", s.teacherId).put("teacherName", s.teacherName).put("quranLevel", s.quranLevel).put("monthlyFee", s.monthlyFee).put("status", s.status.name).put("branchId", s.branchId).put("branchName", s.branchName).put("hifazStartDate", s.hifazStartDate).put("hifazCompletionDate", s.hifazCompletionDate).put("completedParasCsv", s.completedParasCsv))
+        }
+        root.put("students", studentsArr)
+
+        val challansArr = JSONArray()
+        feeChallanDao.getAllChallans().forEach { ch ->
+            challansArr.put(JSONObject().put("id", ch.id).put("challanNumber", ch.challanNumber).put("studentId", ch.studentId).put("admissionNumber", ch.admissionNumber).put("studentName", ch.studentName).put("guardianName", ch.guardianName).put("classId", ch.classId).put("className", ch.className).put("billingMonth", ch.billingMonth).put("billingYear", ch.billingYear).put("issueDate", ch.issueDate).put("dueDate", ch.dueDate).put("monthlyTuitionFee", ch.monthlyTuitionFee).put("admissionFee", ch.admissionFee).put("additionalCharges", ch.additionalCharges).put("discountAmount", ch.discountAmount).put("fsAssistanceAmount", ch.fsAssistanceAmount).put("previousBalance", ch.previousBalance).put("totalPayable", ch.totalPayable).put("amountPaid", ch.amountPaid).put("remainingBalance", ch.remainingBalance).put("status", ch.status.name))
+        }
+        root.put("challans", challansArr)
+
+        val schedulesArr = JSONArray()
+        scheduleDao.getAllSchedules().forEach { sch ->
+            schedulesArr.put(JSONObject().put("id", sch.id).put("classId", sch.classId).put("className", sch.className).put("dayOfWeek", sch.dayOfWeek).put("startTime", sch.startTime).put("endTime", sch.endTime).put("subjectOrHalaqah", sch.subjectOrHalaqah).put("teacherName", sch.teacherName).put("teacherId", sch.teacherId).put("isRescheduled", sch.isRescheduled).put("rescheduleNote", sch.rescheduleNote))
+        }
+        root.put("schedules", schedulesArr)
+
+        root.toString(2)
+    }
+
+    suspend fun restoreFromBackupJson(jsonStr: String): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            val root = JSONObject(jsonStr)
+            var restoredCount = 0
+            val adminUid = resolveAdminUidOrNull()
+
+            val branches = root.optJSONArray("branches")
+            if (branches != null) {
+                for (i in 0 until branches.length()) {
+                    val o = branches.optJSONObject(i) ?: continue
+                    val b = AcademyBranch(
+                        id = o.optString("id"),
+                        name = o.optString("name"),
+                        code = o.optString("code", "MAIN"),
+                        address = o.optString("address"),
+                        phone = o.optString("phone"),
+                        inChargeName = o.optString("inChargeName"),
+                        isMainBranch = o.optBoolean("isMainBranch"),
+                        isActive = o.optBoolean("isActive", true)
+                    )
+                    branchDao.insertBranch(b)
+                    runCloudMutationOrQueue("BRANCH", b.id, "UPSERT") { uid -> cloudRepo?.upsertBranchCloud(b, adminUid ?: uid) }
+                    restoredCount++
+                }
+            }
+
+            val courses = root.optJSONArray("courses")
+            if (courses != null) {
+                for (i in 0 until courses.length()) {
+                    val o = courses.optJSONObject(i) ?: continue
+                    val c = AcademyCourse(
+                        id = o.optString("id"),
+                        name = o.optString("name"),
+                        description = o.optString("description"),
+                        durationMonths = o.optInt("durationMonths", 12),
+                        courseFee = o.optDouble("courseFee", 0.0),
+                        assignedTeacherId = o.optString("assignedTeacherId"),
+                        assignedTeacherName = o.optString("assignedTeacherName"),
+                        isActive = o.optBoolean("isActive", true)
+                    )
+                    courseDao.insertCourse(c)
+                    runCloudMutationOrQueue("COURSE", c.id, "UPSERT") { uid -> cloudRepo?.upsertCourseCloud(c, adminUid ?: uid) }
+                    restoredCount++
+                }
+            }
+
+            val classes = root.optJSONArray("classes")
+            if (classes != null) {
+                for (i in 0 until classes.length()) {
+                    val o = classes.optJSONObject(i) ?: continue
+                    val c = AcademyClass(
+                        id = o.optString("id"),
+                        name = o.optString("name"),
+                        section = o.optString("section", "Morning"),
+                        roomNumber = o.optString("roomNumber", "Room A"),
+                        capacity = o.optInt("capacity", 20),
+                        assignedTeacherId = o.optString("assignedTeacherId"),
+                        assignedTeacherName = o.optString("assignedTeacherName"),
+                        scheduleInfo = o.optString("scheduleInfo")
+                    )
+                    classDao.insertClass(c)
+                    runCloudMutationOrQueue("CLASS", c.id, "UPSERT") { uid -> cloudRepo?.createOrUpdateClassCloud(c, adminUid ?: uid) }
+                    restoredCount++
+                }
+            }
+
+            val teachers = root.optJSONArray("teachers")
+            if (teachers != null) {
+                for (i in 0 until teachers.length()) {
+                    val o = teachers.optJSONObject(i) ?: continue
+                    val t = Teacher(
+                        id = o.optString("id"),
+                        fullName = o.optString("fullName"),
+                        contactNumber = o.optString("contactNumber"),
+                        email = o.optString("email"),
+                        address = o.optString("address"),
+                        assignedClasses = o.optString("assignedClasses"),
+                        assignedClassIds = o.optString("assignedClassIds"),
+                        joiningDate = o.optString("joiningDate"),
+                        notes = o.optString("notes")
+                    )
+                    teacherDao.insertTeacher(t)
+                    runCloudMutationOrQueue("TEACHER", t.id, "UPSERT") { uid -> cloudRepo?.createOrUpdateTeacherCloud(t, adminUid ?: uid) }
+                    restoredCount++
+                }
+            }
+
+            val students = root.optJSONArray("students")
+            if (students != null) {
+                for (i in 0 until students.length()) {
+                    val o = students.optJSONObject(i) ?: continue
+                    val st = Student(
+                        id = o.optString("id"),
+                        admissionNumber = o.optString("admissionNumber"),
+                        fullName = o.optString("fullName"),
+                        guardianName = o.optString("guardianName"),
+                        dateOfBirth = o.optString("dateOfBirth"),
+                        admissionDate = o.optString("admissionDate"),
+                        gender = o.optString("gender", "Male"),
+                        contactNumber = o.optString("contactNumber"),
+                        address = o.optString("address"),
+                        classId = o.optString("classId", "unassigned_class"),
+                        className = o.optString("className", "Unassigned"),
+                        teacherId = o.optString("teacherId"),
+                        teacherName = o.optString("teacherName"),
+                        quranLevel = o.optString("quranLevel", "Nazra"),
+                        monthlyFee = o.optDouble("monthlyFee", 3500.0),
+                        status = runCatching { StudentStatus.valueOf(o.optString("status", "ACTIVE")) }.getOrDefault(StudentStatus.ACTIVE),
+                        branchId = o.optString("branchId"),
+                        branchName = o.optString("branchName"),
+                        hifazStartDate = o.optString("hifazStartDate"),
+                        hifazCompletionDate = o.optString("hifazCompletionDate"),
+                        completedParasCsv = o.optString("completedParasCsv")
+                    )
+                    studentDao.insertStudent(st)
+                    runCloudMutationOrQueue("STUDENT", st.id, "UPSERT") { uid -> cloudRepo?.createOrUpdateStudentCloud(st, adminUid ?: uid) }
+                    restoredCount++
+                }
+            }
+
+            val schedules = root.optJSONArray("schedules")
+            if (schedules != null) {
+                for (i in 0 until schedules.length()) {
+                    val o = schedules.optJSONObject(i) ?: continue
+                    val sch = ScheduleItem(
+                        id = o.optString("id"),
+                        classId = o.optString("classId"),
+                        className = o.optString("className"),
+                        dayOfWeek = o.optString("dayOfWeek"),
+                        startTime = o.optString("startTime"),
+                        endTime = o.optString("endTime"),
+                        subjectOrHalaqah = o.optString("subjectOrHalaqah"),
+                        teacherName = o.optString("teacherName"),
+                        teacherId = o.optString("teacherId"),
+                        isRescheduled = o.optBoolean("isRescheduled"),
+                        rescheduleNote = o.optString("rescheduleNote")
+                    )
+                    scheduleDao.insertSchedule(sch)
+                    runCloudMutationOrQueue("SCHEDULE", sch.id, "UPSERT") { uid -> cloudRepo?.upsertScheduleCloud(sch, uid, activePortalRole) }
+                    restoredCount++
+                }
+            }
+
+            logActivity("BACKUP_RESTORE", "Academy Backup", "Restored $restoredCount records from JSON")
+            Result.success(restoredCount)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markStudentPrayerOnce(
+        studentId: String,
+        date: String,
+        slot: DailyPrayerSlot,
+        markedByUid: String,
+        markedByName: String
+    ): Result<StudentPrayerCheckIn> = withContext(Dispatchers.IO) {
+        try {
+            val cleanSid = FirestoreCloudMappers.sanitizeId(studentId)
+            val cleanDate = date.trim().ifBlank {
+                SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            }
+            val checkInId = FirestoreCloudMappers.sanitizeId("spc_${cleanSid}_${cleanDate}_${slot.key}")
+
+            if (studentPrayerCheckInDao.getCheckInById(checkInId) != null) {
+                return@withContext Result.failure(
+                    IllegalStateException("${slot.displayName} is already marked & locked for $cleanDate.")
+                )
+            }
+
+            val student = studentDao.getStudentById(cleanSid) ?: studentDao.getStudentById(studentId)
+                ?: return@withContext Result.failure(IllegalArgumentException("Student record not found."))
+
+            val record = StudentPrayerCheckIn(
+                id = checkInId,
+                studentId = student.id,
+                studentName = student.fullName,
+                admissionNumber = student.admissionNumber,
+                classId = student.classId.ifBlank { "unassigned_class" },
+                className = student.className.ifBlank { "Halaqah" },
+                date = cleanDate,
+                prayerKey = slot.key,
+                status = "PRAYED",
+                markedByUid = markedByUid.ifBlank { "local_user" },
+                markedByName = markedByName.ifBlank { "Parent" },
+                timestamp = System.currentTimeMillis()
+            )
+
+            runCloudMutationOrQueue("STUDENT_PRAYER_CHECKIN", record.id, "CREATE") { uid ->
+                cloudRepo?.createStudentPrayerCheckInOnceCloud(record, uid, failIfAlreadyExists = true)
+            }
+
+            val insertedRow = studentPrayerCheckInDao.insertCheckInIgnore(record)
+            if (insertedRow == -1L) {
+                return@withContext Result.failure(
+                    IllegalStateException("${slot.displayName} is already marked & locked for $cleanDate.")
+                )
+            }
+
+            Result.success(record)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 }
+

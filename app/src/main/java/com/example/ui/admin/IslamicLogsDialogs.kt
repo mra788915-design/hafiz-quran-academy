@@ -74,7 +74,7 @@ private val MADNI_QAIDA_LESSONS = listOf(
     23 to "Lesson 23: Waqf (Signs of Stopping)",
     24 to "Lesson 24: Makharij & Sifaat Revision",
     25 to "Lesson 25: Short Surahs Practice",
-    26 to "Lesson 26: Complete Madni Qaida Test"
+    26 to "Lesson 26: Complete Madni Qaida Assessment"
 )
 
 private fun formatNamazRatingLabel(rating: NamazProgressRating): String = when (rating) {

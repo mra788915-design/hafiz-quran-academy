@@ -448,7 +448,7 @@ fun BoardResultSearchScreen(
 
                         is AcademyViewModel.BoardResultLookupState.Found -> {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (currentUser.isAuthenticated && currentUser.role == com.example.data.models.UserRole.PARENT) {
+                                if (currentUser.isAuthenticated && (currentUser.role == com.example.data.models.UserRole.PARENT || currentUser.role == com.example.data.models.UserRole.STUDENT)) {
                                     Surface(
                                         shape = RoundedCornerShape(16.dp),
                                         color = adaptiveSuccessBg(isDark),

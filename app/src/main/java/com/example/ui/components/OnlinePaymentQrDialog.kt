@@ -62,9 +62,9 @@ fun OnlinePaymentQrDialog(
 
     // 0 = Student Name & Roll No. Verification QR, 1 = Online Payment QR (EasyPaisa / JazzCash / Bank)
     var selectedQrMode by remember { mutableStateOf(initialMode) }
-    // Inside Payment mode: 0 = EasyPaisa / Raast, 1 = JazzCash / Bank
+    // Inside Payment mode: 0 = EasyPaisa / Raast Banking QR, 1 = JazzCash / Bank
     var selectedWalletIndex by remember { mutableStateOf(0) }
-    var showFullEasyPaisaCard by remember { mutableStateOf(true) }
+    var showFullEasyPaisaCard by remember { mutableStateOf(false) }
 
     var transactionId by remember { mutableStateOf("") }
     var amountStr by remember {
@@ -121,6 +121,9 @@ fun OnlinePaymentQrDialog(
     }
     val paymentQrBitmap = remember(challan, settings) {
         QrCodeGenerator.loadChallanQrBitmap(context, challan = challan, settings = settings, sizePx = 380)
+    }
+    val matchedFixedQrAmount = remember(challan, settings) {
+        QrCodeGenerator.matchedOfficialEasyPaisaAmount(challan, settings)
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -297,6 +300,12 @@ fun OnlinePaymentQrDialog(
                                         text = "Student Name: ${challan.studentName}",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                                     )
+                                    if (challan.guardianName.isNotBlank()) {
+                                        Text(
+                                            text = "Father Name: ${challan.guardianName}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                    }
                                     Text(
                                         text = "Roll No / Adm #: ${challan.admissionNumber}",
                                         style = MaterialTheme.typography.bodyMedium.copy(
@@ -307,6 +316,11 @@ fun OnlinePaymentQrDialog(
                                     )
                                     Text(
                                         text = "Class: ${challan.className} • ${challan.billingMonth} ${challan.billingYear}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Text(
+                                        text = "Monthly: Rs. ${formatter.format(challan.monthlyTuitionFee)}" +
+                                            if (challan.admissionFee > 0.0) " • Adm Fee: Rs. ${formatter.format(challan.admissionFee)}" else "",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                     Text(
@@ -403,7 +417,12 @@ fun OnlinePaymentQrDialog(
                             ) {
                                 Text(
                                     text = if (isEasyPaisaSelected) {
-                                        if (hasValidIban) "EasyPaisa / Raast Official QR" else "EasyPaisa Payment Account"
+                                        when {
+                                            matchedFixedQrAmount != null ->
+                                                "EasyPaisa Official QR • Rs. ${formatter.format(matchedFixedQrAmount)}"
+                                            hasValidIban -> "EasyPaisa / Raast Account-Only QR"
+                                            else -> "EasyPaisa Payment Account"
+                                        }
                                     } else {
                                         "JazzCash & Bank Account"
                                     },
@@ -577,11 +596,19 @@ fun OnlinePaymentQrDialog(
                                 }
 
                                 Spacer(modifier = Modifier.height(10.dp))
+                                val payableDisplay = if (challan.remainingBalance > 0.0) challan.remainingBalance else challan.totalPayable
                                 Text(
-                                    text = if (hasValidIban) {
-                                        "Scan via EasyPaisa, JazzCash (Raast), or any Bank App — ${settings.onlineAccountTitle} (${settings.easyPaisaNumber}), then enter Rs. ${formatter.format(challan.remainingBalance)}."
-                                    } else {
-                                        "Send Rs. ${formatter.format(challan.remainingBalance)} to ${settings.onlineAccountTitle} (${settings.easyPaisaNumber}) and enter your TID below."
+                                    text = when {
+                                        matchedFixedQrAmount != null ->
+                                            "Scan in EasyPaisa App — Rs. ${formatter.format(matchedFixedQrAmount)} auto-selects for ${settings.onlineAccountTitle} (${settings.easyPaisaNumber})."
+                                        challan.discountAmount > 0.0 || challan.fsAssistanceAmount > 0.0 ->
+                                            "Discount applied: Account-Only EasyPaisa QR is active. Scan & enter Rs. ${formatter.format(payableDisplay)} for ${settings.onlineAccountTitle}."
+                                        payableDisplay > 2000.0 ->
+                                            "Amount exceeds Rs. 2,000: Account-Only EasyPaisa QR is active. Scan & enter Rs. ${formatter.format(payableDisplay)} for ${settings.onlineAccountTitle}."
+                                        hasValidIban ->
+                                            "Scan via EasyPaisa / Raast & enter Rs. ${formatter.format(payableDisplay)} for ${settings.onlineAccountTitle} (${settings.easyPaisaNumber})."
+                                        else ->
+                                            "Send Rs. ${formatter.format(payableDisplay)} to ${settings.onlineAccountTitle} (${settings.easyPaisaNumber}) and enter your TID below."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -622,8 +649,13 @@ fun OnlinePaymentQrDialog(
                                 }
 
                                 Spacer(modifier = Modifier.height(6.dp))
+                                val payableJazzDisplay = if (challan.remainingBalance > 0.0) challan.remainingBalance else challan.totalPayable
                                 Text(
-                                    text = "Account Title: ${settings.onlineAccountTitle} • Enter Rs. ${formatter.format(challan.remainingBalance)}",
+                                    text = if (matchedFixedQrAmount != null) {
+                                        "Registered Raast QR (Rs. ${formatter.format(matchedFixedQrAmount)}) • Pay to ${settings.onlineAccountTitle}"
+                                    } else {
+                                        "Raast Account QR • Enter Rs. ${formatter.format(payableJazzDisplay)} -> ${settings.onlineAccountTitle}"
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -816,6 +848,13 @@ fun ChallanQrScanResultCard(
                         color = Color(0xFF102A20)
                     )
                 }
+                if (info.guardianName.isNotBlank()) {
+                    Text(
+                        text = "Father Name: ${info.guardianName}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color(0xFF1E3A2F)
+                    )
+                }
                 if (info.rollNumber.isNotBlank()) {
                     Text(
                         text = "Roll No / Adm #: ${info.rollNumber}",
@@ -833,25 +872,198 @@ fun ChallanQrScanResultCard(
                         color = Color(0xFF1E3A2F)
                     )
                 }
-                if (info.remainingDue.isNotBlank() || info.status.isNotBlank()) {
+                val feeSummaryParts = buildList {
+                    if (info.monthlyFee.isNotBlank()) add("Monthly: ${info.monthlyFee}")
+                    if (info.admissionFee.isNotBlank()) add("Admission: ${info.admissionFee}")
+                    if (info.totalPayable.isNotBlank()) add("Payable: ${info.totalPayable}")
+                    if (info.amountPaid.isNotBlank()) add("Paid: ${info.amountPaid}")
+                }
+                if (feeSummaryParts.isNotEmpty()) {
                     Text(
-                        text = "Due: ${info.remainingDue} • Status: ${info.status}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        text = feeSummaryParts.joinToString(" • "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF1E3A2F)
+                    )
+                }
+                if (info.remainingDue.isNotBlank() || info.status.isNotBlank() || info.dueDate.isNotBlank()) {
+                    Text(
+                        text = "Remaining Due: ${info.remainingDue} • Status: ${info.status}" +
+                            if (info.dueDate.isNotBlank()) " • Due: ${info.dueDate}" else "",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color(0xFF0F6841)
+                    )
+                }
+                if (info.academyName.isNotBlank()) {
+                    Text(
+                        text = "Academy: ${info.academyName}",
+                        style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF1E3A2F)
                     )
                 }
             } else if (info.isRaastPaymentQr) {
+                if (info.payTo.isNotBlank()) {
+                    Text(
+                        text = "Receiver: ${info.payTo}",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color(0xFF102A20)
+                    )
+                }
+                if (info.totalPayable.isNotBlank()) {
+                    Text(
+                        text = "QR Amount: ${info.totalPayable}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color(0xFF0F6841)
+                    )
+                }
                 Text(
                     text = "Valid SBP Raast IBAN: ${info.raastIban}",
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace),
                     color = Color(0xFF102A20)
                 )
+                if (info.dueDate.isNotBlank()) {
+                    Text(
+                        text = "Valid Till: ${info.dueDate}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF1E3A2F)
+                    )
+                }
             } else {
                 Text(
                     text = info.rawPayload,
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFF102A20)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun PublicChallanQrVerifierDialog(
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var rawTextInput by remember { mutableStateOf("") }
+    var decodedInfo by remember { mutableStateOf<ChallanQrScanInfo?>(null) }
+    var scanError by remember { mutableStateOf<String?>(null) }
+
+    val qrPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val decoded = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)?.let { QrCodeGenerator.decodeQrFromBitmap(it) }
+                }
+            }.getOrNull()
+            if (decoded.isNullOrBlank()) {
+                decodedInfo = null
+                scanError = "Could not detect a clear Challan QR in this photo. Please crop around the QR code and retry."
+            } else {
+                scanError = null
+                rawTextInput = decoded
+                decodedInfo = QrCodeGenerator.parseChallanQrDetails(decoded)
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp)
+                .testTag("public_challan_qr_verifier_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(
+                                text = "Challan QR Fee Verifier",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "Instant Student Name, Roll No. & Fee Details",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close Verifier")
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        qrPhotoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("public_pick_challan_qr_btn")
+                ) {
+                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Pick Challan QR Screenshot / Photo", fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedTextField(
+                    value = rawTextInput,
+                    onValueChange = {
+                        rawTextInput = it
+                        scanError = null
+                        decodedInfo = if (it.isNotBlank()) QrCodeGenerator.parseChallanQrDetails(it) else null
+                    },
+                    label = { Text("Or Paste Scanned Challan QR Text") },
+                    placeholder = { Text("Paste text scanned from Student Fee Challan QR...") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("public_challan_qr_text_input")
+                )
+
+                if (scanError != null) {
+                    Text(
+                        text = scanError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                decodedInfo?.let { info ->
+                    ChallanQrScanResultCard(
+                        info = info,
+                        onClear = {
+                            decodedInfo = null
+                            rawTextInput = ""
+                        }
+                    )
+                }
             }
         }
     }

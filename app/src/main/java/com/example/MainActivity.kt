@@ -13,7 +13,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -27,8 +29,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.AmberPromoStart
+import com.example.ui.theme.DeepTealCard
+import com.example.ui.theme.DeepTealHeroEnd
+import com.example.ui.theme.DeepTealHeroStart
+import com.example.ui.theme.DeepTealMuted
+import com.example.ui.theme.GoldChampagne
+import com.example.ui.theme.LocalIsDarkTheme
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -39,19 +55,41 @@ import com.example.ui.AppPortalState
 import com.example.ui.admin.*
 import com.example.ui.auth.*
 import com.example.ui.components.AcademyTopAppBar
+import com.example.ui.components.AccountProfileAndPasswordDialog
+import com.example.ui.components.AiIslamicQuizScreen
 import com.example.ui.components.AppSettingsManager
 import com.example.ui.components.AppSettingsSheet
+import com.example.ui.components.AsmaUlHusnaScreen
 import com.example.ui.components.BoardResultSearchScreen
+import com.example.ui.components.HomeworkAndRecitationScreen
+import com.example.ui.components.IslamicFlashesScreen
+import com.example.ui.components.IslamicHomeScreen
 import com.example.ui.components.IslamicLibraryPortalScreen
+import com.example.ui.components.IslamicMasailScreen
 import com.example.ui.components.NotificationsCenterSheet
+import com.example.ui.components.OnlineAdmissionFlowScreen
+import com.example.ui.components.OnlineAdmissionsAdminScreen
 import com.example.ui.components.OnlineClassesManagementView
+import com.example.ui.components.PortalSubScreenBackBar
+import com.example.ui.components.PrayerCityAndMethodDialog
+import com.example.ui.components.PublicChallanQrVerifierDialog
+import com.example.ui.components.QiblaCompassScreen
+import com.example.ui.components.RamzanTimetableScreen
+import com.example.ui.components.DigitalTasbihScreen
+import com.example.ui.parent.IslamicGamesScreen
 import com.example.ui.parent.ParentPortalMainScreen
+import com.example.ui.student.StudentPortalMainScreen
 import com.example.ui.teacher.TeacherPortalMainScreen
 import com.example.ui.theme.HafizQuranAcademyTheme
 import com.example.util.AcademyNotificationHelper
+import com.example.util.AzanAlertScheduler
 import com.example.util.configureAppCheck
+import androidx.core.content.res.ResourcesCompat
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,6 +105,22 @@ class MainActivity : ComponentActivity() {
                 AppThemeMode.LIGHT -> false
                 AppThemeMode.DARK -> true
                 AppThemeMode.SYSTEM -> systemDark
+            }
+            androidx.compose.runtime.DisposableEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = androidx.activity.SystemBarStyle.dark(
+                        android.graphics.Color.TRANSPARENT
+                    ),
+                    navigationBarStyle = if (darkTheme) {
+                        androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        androidx.activity.SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        )
+                    }
+                )
+                onDispose {}
             }
             HafizQuranAcademyTheme(darkTheme = darkTheme) {
                 AcademyAuthGatedRoot()
@@ -84,40 +138,271 @@ fun AcademyAuthGatedRoot() {
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val activeFirebaseUser = firebaseUser
-    var showPublicQuranBeforeLogin by remember { mutableStateOf(false) }
+    val settingsManager = remember(context) { AppSettingsManager.getInstance(context) }
+
+    // Landing destination is Islamic Home Page (Prayer Times, Azan, Tasbih, Qibla)
+    var rootDestination by remember { mutableStateOf("HOME") } // HOME, QIBLA, TASBIH, QURAN, AI_QUIZ, GAMES, ASMA_HUSNA, PORTALS
+    var showHomeSettings by remember { mutableStateOf(false) }
+    var showCityPickerForQibla by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        delay(350L)
+        withContext(Dispatchers.IO) {
+            runCatching { ResourcesCompat.getFont(context.applicationContext, R.font.jameel_noori_nastaleeq) }
+            AzanAlertScheduler.ensureAzanChannel(context.applicationContext)
+            AzanAlertScheduler.scheduleAzanAlerts(context.applicationContext, settingsManager)
+        }
+    }
+
+    if (rootDestination != "PORTALS") {
+        AnimatedContent(
+            targetState = rootDestination,
+            transitionSpec = {
+                if (targetState == "HOME") {
+                    (fadeIn(tween(200)) + slideInHorizontally(tween(240)) { -it / 6 }) togetherWith
+                        (fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { it / 6 })
+                } else {
+                    (fadeIn(tween(220)) + slideInHorizontally(tween(260)) { it / 5 }) togetherWith
+                        (fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { -it / 8 })
+                }
+            },
+            label = "guest_root_transition"
+        ) { dest ->
+            when (dest) {
+            "QIBLA" -> {
+                BackHandler { rootDestination = "HOME" }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    QiblaCompassScreen(
+                        onBackClick = { rootDestination = "HOME" },
+                        onOpenCityPicker = { showCityPickerForQibla = true },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    )
+                }
+            }
+            "TASBIH" -> {
+                BackHandler { rootDestination = "HOME" }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    DigitalTasbihScreen(
+                        onBackClick = { rootDestination = "HOME" },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    )
+                }
+            }
+            "QURAN" -> {
+                BackHandler { rootDestination = "HOME" }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    IslamicLibraryPortalScreen(
+                        portalSubtitle = "آف لائن قرآن مجید، مدنی قاعدہ اور مسنون دعائیں",
+                        showHeroHeader = true,
+                        onBackClick = { rootDestination = "HOME" },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    )
+                }
+            }
+            "AI_QUIZ" -> {
+                BackHandler { rootDestination = "HOME" }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    AiIslamicQuizScreen(
+                        viewModel = null,
+                        isAdminOrTeacher = false,
+                        onBackClick = { rootDestination = "HOME" },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    )
+                }
+            }
+            "GAMES" -> {
+                BackHandler { rootDestination = "HOME" }
+                Scaffold(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                ) { innerPad ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPad)
+                    ) {
+                        PortalSubScreenBackBar(
+                            title = "اسلامی بچوں کے کھیل • Islamic Games",
+                            subtitle = "حروف، وضو، آیت اور قرآنی سوال گیمز",
+                            onBack = { rootDestination = "HOME" }
+                        )
+                        IslamicGamesScreen(
+                            selectedChild = null,
+                            viewModel = null,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+            "ASMA_HUSNA" -> {
+                BackHandler { rootDestination = "HOME" }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    AsmaUlHusnaScreen(
+                        onBackClick = { rootDestination = "HOME" },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    )
+                }
+            }
+            "FLASHES" -> {
+                BackHandler { rootDestination = "HOME" }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    IslamicFlashesScreen(
+                        onBackClick = { rootDestination = "HOME" },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    )
+                }
+            }
+            "MASAIL" -> {
+                BackHandler { rootDestination = "HOME" }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    IslamicMasailScreen(
+                        onBackClick = { rootDestination = "HOME" },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    )
+                }
+            }
+            "ADMISSION" -> {
+                BackHandler { rootDestination = "HOME" }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    OnlineAdmissionFlowScreen(
+                        onBackClick = { rootDestination = "HOME" },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    )
+                }
+            }
+            "RAMZAN" -> {
+                BackHandler { rootDestination = "HOME" }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    RamzanTimetableScreen(
+                        onBackClick = { rootDestination = "HOME" },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    )
+                }
+            }
+            else -> {
+                IslamicHomeScreen(
+                    isGoogleSignedIn = activeFirebaseUser != null,
+                    googleEmail = activeFirebaseUser?.email,
+                    onOpenAcademyPortals = { rootDestination = "PORTALS" },
+                    onOpenQibla = { rootDestination = "QIBLA" },
+                    onOpenTasbih = { rootDestination = "TASBIH" },
+                    onOpenOfflineQuran = { rootDestination = "QURAN" },
+                    onOpenAiQuiz = { rootDestination = "AI_QUIZ" },
+                    onOpenGames = { rootDestination = "GAMES" },
+                    onOpenAsmaUlHusna = { rootDestination = "ASMA_HUSNA" },
+                    onOpenFlashes = { rootDestination = "FLASHES" },
+                    onOpenMasail = { rootDestination = "MASAIL" },
+                    onOpenAdmissionForm = { rootDestination = "ADMISSION" },
+                    onOpenRamzanTimetable = { rootDestination = "RAMZAN" },
+                    onOpenSettings = { showHomeSettings = true }
+                )
+            }
+        }
+        }
+        if (showHomeSettings) {
+            AppSettingsSheet(
+                onDismiss = { showHomeSettings = false },
+                googleEmail = activeFirebaseUser?.email,
+                activeAcademyId = null,
+                onContinueWithGoogle = {
+                    onGoogleSignInClicked(
+                        context = context,
+                        credentialManager = credentialManager,
+                        scope = scope,
+                        onAuthSuccess = {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Google account synced!",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onAuthError = { msg ->
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
+            )
+        }
+        if (showCityPickerForQibla) {
+            PrayerCityAndMethodDialog(
+                settings = settingsManager,
+                onDismiss = {
+                    AzanAlertScheduler.scheduleAzanAlerts(context, settingsManager)
+                    showCityPickerForQibla = false
+                }
+            )
+        }
+        return
+    }
+
+    var showGateQrVerifier by remember { mutableStateOf(false) }
     var showGateSettings by remember { mutableStateOf(false) }
 
     if (activeFirebaseUser == null) {
-        if (showPublicQuranBeforeLogin) {
-            BackHandler { showPublicQuranBeforeLogin = false }
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background
-            ) {
-                IslamicLibraryPortalScreen(
-                    portalSubtitle = "آف لائن قرآن مجید، مدنی قاعدہ اور مسنون دعائیں (بغیر لاگ ان)",
-                    showHeroHeader = true,
-                    onBackClick = { showPublicQuranBeforeLogin = false },
-                    modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
-                )
-            }
-        } else {
-            GoogleSignInGateScreen(
-                onAuthSuccess = {},
-                onOpenOfflineQuran = { showPublicQuranBeforeLogin = true },
-                onOpenSettings = { showGateSettings = true }
+        BackHandler {
+            rootDestination = "HOME"
+        }
+        GoogleSignInGateScreen(
+            onAuthSuccess = {},
+            onOpenQrVerifier = { showGateQrVerifier = true },
+            onOpenSettings = { showGateSettings = true },
+            onOpenIslamicHome = { rootDestination = "HOME" },
+            onOpenAdmissionForm = { rootDestination = "ADMISSION" }
+        )
+        if (showGateQrVerifier) {
+            PublicChallanQrVerifierDialog(
+                onDismiss = { showGateQrVerifier = false }
             )
         }
         if (showGateSettings) {
             AppSettingsSheet(
                 onDismiss = { showGateSettings = false },
                 googleEmail = null,
-                activeAcademyId = null
+                activeAcademyId = null,
+                onContinueWithGoogle = {
+                    onGoogleSignInClicked(
+                        context = context,
+                        credentialManager = credentialManager,
+                        scope = scope,
+                        onAuthSuccess = {},
+                        onAuthError = { msg ->
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
             )
         }
     } else {
         LaunchedEffect(activeFirebaseUser.uid) {
-            showPublicQuranBeforeLogin = false
+            showGateQrVerifier = false
             showGateSettings = false
         }
         val academyViewModel: AcademyViewModel = viewModel(
@@ -135,6 +420,12 @@ fun AcademyAuthGatedRoot() {
                     credentialManager = credentialManager,
                     scope = scope
                 )
+            },
+            onReturnToIslamicHome = {
+                rootDestination = "HOME"
+            },
+            onOpenAdmissionForm = {
+                rootDestination = "ADMISSION"
             }
         )
     }
@@ -143,7 +434,9 @@ fun AcademyAuthGatedRoot() {
 @Composable
 fun AcademyApp(
     viewModel: AcademyViewModel,
-    onSwitchGoogleAccount: () -> Unit = {}
+    onSwitchGoogleAccount: () -> Unit = {},
+    onReturnToIslamicHome: () -> Unit = {},
+    onOpenAdmissionForm: () -> Unit = {}
 ) {
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val portalState by viewModel.portalState.collectAsStateWithLifecycle()
@@ -156,13 +449,18 @@ fun AcademyApp(
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val unreadNotificationsCount by viewModel.unreadNotificationsCount.collectAsStateWithLifecycle()
     val activeAcademyId by viewModel.activeAcademyId.collectAsStateWithLifecycle()
+    val academySettingsState by viewModel.academySettings.collectAsStateWithLifecycle()
     val allStudentsForLookup by viewModel.students.collectAsState(initial = emptyList())
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val settingsManager = remember(context) { AppSettingsManager.getInstance(context) }
+    val authorizedAdminEmails by settingsManager.authorizedAdminEmails.collectAsStateWithLifecycle()
 
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var showPublicQuranOverlay by remember { mutableStateOf(false) }
+    var showAdminAcademyProfileDialog by remember { mutableStateOf(false) }
+    var showAccountProfileDialog by remember { mutableStateOf(false) }
+    var showHubQrVerifier by remember { mutableStateOf(false) }
     var showHubBoardResult by remember { mutableStateOf(false) }
     var hasNotificationPermission by remember {
         mutableStateOf(AcademyNotificationHelper.hasPostNotificationPermission(context))
@@ -196,11 +494,12 @@ fun AcademyApp(
 
     // Back navigation strictly isolated within current dedicated app
     BackHandler(
-        enabled = !showPublicQuranOverlay && !showHubBoardResult && when (portalState) {
+        enabled = !showHubBoardResult && when (portalState) {
             AppPortalState.ADMIN_APP -> adminActiveTab != 0
             AppPortalState.ADMIN_LOGIN,
             AppPortalState.TEACHER_LOGIN,
-            AppPortalState.PARENT_LOGIN -> lockedPortalRole == null
+            AppPortalState.PARENT_LOGIN,
+            AppPortalState.STUDENT_LOGIN -> lockedPortalRole == null
             else -> false
         }
     ) {
@@ -210,7 +509,8 @@ fun AcademyApp(
             }
             AppPortalState.ADMIN_LOGIN,
             AppPortalState.TEACHER_LOGIN,
-            AppPortalState.PARENT_LOGIN -> {
+            AppPortalState.PARENT_LOGIN,
+            AppPortalState.STUDENT_LOGIN -> {
                 if (lockedPortalRole == null) {
                     viewModel.openPortal(AppPortalState.HUB, lockToThisPortal = false)
                 }
@@ -257,14 +557,20 @@ fun AcademyApp(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
-            if (!showPublicQuranOverlay && !showHubBoardResult &&
-                portalState in listOf(AppPortalState.ADMIN_APP, AppPortalState.TEACHER_APP, AppPortalState.PARENT_APP)
+            if (!showHubBoardResult &&
+                portalState in listOf(
+                    AppPortalState.ADMIN_APP,
+                    AppPortalState.TEACHER_APP,
+                    AppPortalState.PARENT_APP,
+                    AppPortalState.STUDENT_APP
+                )
             ) {
                 AcademyTopAppBar(
                     title = when (portalState) {
                         AppPortalState.ADMIN_APP -> "HQA Admin App • نظامت"
                         AppPortalState.TEACHER_APP -> "HQA Teacher App • اساتذہ"
                         AppPortalState.PARENT_APP -> "HQA Parent App • والدین"
+                        AppPortalState.STUDENT_APP -> "HQA Student App • طلباء"
                         else -> "Hafiz Quran Academy"
                     },
                     currentRole = currentUser.role,
@@ -276,6 +582,7 @@ fun AcademyApp(
                     unreadNotificationsCount = unreadNotificationsCount,
                     onNotificationsClick = { showNotificationsSheet = true },
                     onSettingsClick = { showSettingsSheet = true },
+                    onProfileClick = { showAccountProfileDialog = true },
                     onSyncClick = { viewModel.triggerManualSync() },
                     onLogoutClick = {
                         showNotificationsSheet = false
@@ -286,59 +593,82 @@ fun AcademyApp(
             }
         },
         bottomBar = {
-            if (!showPublicQuranOverlay && !showHubBoardResult &&
+            if (!showHubBoardResult &&
                 portalState == AppPortalState.ADMIN_APP && currentUser.role == UserRole.ADMIN
             ) {
-                Surface(
-                    tonalElevation = 3.dp,
-                    shadowElevation = 6.dp,
-                    color = MaterialTheme.colorScheme.surface
+                val isDarkBar = LocalIsDarkTheme.current
+                val navItems = listOf(
+                    Triple(0, "Home", Icons.Default.Dashboard to "nav_dashboard"),
+                    Triple(1, "Students", Icons.Default.People to "nav_admissions"),
+                    Triple(20, "Banners", Icons.Default.ViewCarousel to "nav_banners"),
+                    Triple(4, "Challans", Icons.AutoMirrored.Filled.ReceiptLong to "nav_fees"),
+                    Triple(5, "FS", Icons.Default.VolunteerActivism to "nav_fs"),
+                    Triple(9, "Logins", Icons.Default.Key to "nav_credentials")
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(horizontal = 10.dp, vertical = 10.dp)
                 ) {
-                    Column {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                        )
-                        NavigationBar(
-                            containerColor = Color.Transparent,
-                            tonalElevation = 0.dp,
-                            modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = if (isDarkBar) DeepTealCard else Color.White,
+                        shadowElevation = 10.dp,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isDarkBar) DeepTealMuted else Color(0xFFD5E3E3)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            NavigationBarItem(
-                                selected = adminActiveTab == 0,
-                                onClick = { adminActiveTab = 0 },
-                                icon = { Icon(Icons.Default.Dashboard, contentDescription = "Dashboard") },
-                                label = { Text("Dashboard") },
-                                modifier = Modifier.testTag("nav_dashboard")
-                            )
-                            NavigationBarItem(
-                                selected = adminActiveTab == 1,
-                                onClick = { adminActiveTab = 1 },
-                                icon = { Icon(Icons.Default.People, contentDescription = "Admissions") },
-                                label = { Text("Admissions") },
-                                modifier = Modifier.testTag("nav_admissions")
-                            )
-                            NavigationBarItem(
-                                selected = adminActiveTab == 4,
-                                onClick = { adminActiveTab = 4 },
-                                icon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = "Challans") },
-                                label = { Text("Challans") },
-                                modifier = Modifier.testTag("nav_fees")
-                            )
-                            NavigationBarItem(
-                                selected = adminActiveTab == 5,
-                                onClick = { adminActiveTab = 5 },
-                                icon = { Icon(Icons.Default.VolunteerActivism, contentDescription = "FS") },
-                                label = { Text("FS") },
-                                modifier = Modifier.testTag("nav_fs")
-                            )
-                            NavigationBarItem(
-                                selected = adminActiveTab == 9,
-                                onClick = { adminActiveTab = 9 },
-                                icon = { Icon(Icons.Default.Key, contentDescription = "Logins") },
-                                label = { Text("Logins") },
-                                modifier = Modifier.testTag("nav_credentials")
-                            )
+                            navItems.forEach { (tabId, label, iconAndTag) ->
+                                val (icon, tag) = iconAndTag
+                                val isSelected = adminActiveTab == tabId
+                                val pillBg = if (isSelected) {
+                                    if (isDarkBar) AmberPromoStart else DeepTealHeroEnd
+                                } else Color.Transparent
+                                val tint = if (isSelected) {
+                                    if (isDarkBar) DeepTealHeroStart else Color.White
+                                } else {
+                                    if (isDarkBar) Color(0xFF9AC0BE) else Color(0xFF557070)
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(pillBg)
+                                        .clickable { adminActiveTab = tabId }
+                                        .padding(vertical = 7.dp, horizontal = 4.dp)
+                                        .testTag(tag),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = tint,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 9.5.sp
+                                        ),
+                                        color = tint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -361,18 +691,23 @@ fun AcademyApp(
             ) { currentPortal ->
                 when (currentPortal) {
                     AppPortalState.HUB -> {
+                        BackHandler(enabled = !showHubBoardResult) {
+                            onReturnToIslamicHome()
+                        }
                         PortalSelectionHubScreen(
                             viewModel = viewModel,
                             onSelectPortal = { chosenState, lockToSinglePortal ->
                                 viewModel.openPortal(chosenState, lockToSinglePortal)
                             },
                             onSwitchGoogleAccount = onSwitchGoogleAccount,
-                            onOpenOfflineQuran = { showPublicQuranOverlay = true },
+                            onOpenQrVerifier = { showHubQrVerifier = true },
                             onOpenBoardResultSearch = {
                                 viewModel.resetBoardResultLookup()
                                 showHubBoardResult = true
                             },
-                            onOpenSettings = { showSettingsSheet = true }
+                            onOpenSettings = { showSettingsSheet = true },
+                            onOpenIslamicHome = onReturnToIslamicHome,
+                            onOpenAdmissionForm = onOpenAdmissionForm
                         )
                     }
 
@@ -424,9 +759,28 @@ fun AcademyApp(
                         )
                     }
 
+                    AppPortalState.STUDENT_LOGIN -> {
+                        StudentLoginScreen(
+                            viewModel = viewModel,
+                            allowPortalModeSwitch = true,
+                            onChangePortalModeWhenUnlocked = {
+                                viewModel.unlockPortalSelectionWhenLoggedOut()
+                            },
+                            onSwitchGoogleAccount = onSwitchGoogleAccount,
+                            onOpenBoardResultSearch = {
+                                viewModel.resetBoardResultLookup()
+                                showHubBoardResult = true
+                            },
+                            onOpenSettings = { showSettingsSheet = true }
+                        )
+                    }
+
                     AppPortalState.ADMIN_APP -> {
-                        if (currentUser.isAuthenticated && currentUser.role == UserRole.ADMIN) {
-                            BackHandler(enabled = adminActiveTab != 0 && !showPublicQuranOverlay && !showHubBoardResult) {
+                        val isAdminEmailAllowed = remember(viewModel.firebaseEmail, authorizedAdminEmails) {
+                            settingsManager.isAuthorizedAdminEmail(viewModel.firebaseEmail)
+                        }
+                        if (currentUser.isAuthenticated && currentUser.role == UserRole.ADMIN && isAdminEmailAllowed) {
+                            BackHandler(enabled = adminActiveTab != 0 && !showHubBoardResult) {
                                 adminActiveTab = 0
                             }
                             AnimatedContent(
@@ -458,10 +812,74 @@ fun AcademyApp(
                                         showHeroHeader = true,
                                         onBackClick = { adminActiveTab = 0 }
                                     )
+                                    13 -> CoursesAndBranchesScreen(viewModel = viewModel)
+                                    14 -> HifazManagementScreen(viewModel = viewModel)
+                                    15 -> TimetableManagementScreen(viewModel = viewModel)
+                                    16 -> ReportsAndAnalyticsScreen(viewModel = viewModel)
+                                    17 -> AcademyEnterpriseHubScreen(viewModel = viewModel)
+                                    18 -> HomeworkAndRecitationScreen(
+                                        viewModel = viewModel,
+                                        isTeacherOrAdmin = true
+                                    )
+                                    19 -> OnlineAdmissionsAdminScreen(
+                                        viewModel = viewModel
+                                    )
+                                    20 -> com.example.ui.admin.HomeBannerAdminScreen()
                                     else -> AdminDashboardScreen(
                                         viewModel = viewModel,
                                         onNavigateTab = { tabIndex -> adminActiveTab = tabIndex }
                                     )
+                                }
+                            }
+                        } else if (!isAdminEmailAllowed) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.GppBad,
+                                            contentDescription = "Access Denied",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(44.dp)
+                                        )
+                                        Text(
+                                            text = "Admin Access Denied",
+                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                        Text(
+                                            text = "Only emails approved by the Academy Owner can access the Admin Portal.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            OutlinedButton(
+                                                onClick = onSwitchGoogleAccount,
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Switch Account", fontWeight = FontWeight.Bold)
+                                            }
+                                            Button(
+                                                onClick = { viewModel.logout() },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Back to Portals", fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -478,22 +896,16 @@ fun AcademyApp(
                             ParentPortalMainScreen(viewModel = viewModel)
                         }
                     }
+
+                    AppPortalState.STUDENT_APP -> {
+                        if (currentUser.isAuthenticated && currentUser.role == UserRole.STUDENT) {
+                            StudentPortalMainScreen(viewModel = viewModel)
+                        }
+                    }
                 }
             }
 
-            if (showPublicQuranOverlay) {
-                BackHandler { showPublicQuranOverlay = false }
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    IslamicLibraryPortalScreen(
-                        portalSubtitle = "آف لائن قرآن مجید، مدنی قاعدہ اور مسنون دعائیں",
-                        showHeroHeader = true,
-                        onBackClick = { showPublicQuranOverlay = false }
-                    )
-                }
-            } else if (showHubBoardResult) {
+            if (showHubBoardResult) {
                 BackHandler { showHubBoardResult = false }
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -506,6 +918,24 @@ fun AcademyApp(
                     )
                 }
             }
+        }
+
+        if (showHubQrVerifier) {
+            PublicChallanQrVerifierDialog(
+                onDismiss = { showHubQrVerifier = false }
+            )
+        }
+
+        if (showAccountProfileDialog && currentUser.isAuthenticated) {
+            AccountProfileAndPasswordDialog(
+                currentUser = currentUser,
+                googleEmail = viewModel.firebaseEmail,
+                activeAcademyId = activeAcademyId,
+                onChangeOwnPassword = { currentPwd, newPwd, onResult ->
+                    viewModel.changeOwnPassword(currentPwd, newPwd, onResult)
+                },
+                onDismiss = { showAccountProfileDialog = false }
+            )
         }
 
         if (showNotificationsSheet && currentUser.isAuthenticated) {
@@ -526,13 +956,31 @@ fun AcademyApp(
         }
 
         if (showSettingsSheet) {
+            val canEditAcademyProfile = currentUser.isAuthenticated && currentUser.role == UserRole.ADMIN
             AppSettingsSheet(
                 onDismiss = { showSettingsSheet = false },
                 googleEmail = viewModel.firebaseEmail,
                 activeAcademyId = activeAcademyId,
+                isAdmin = canEditAcademyProfile,
+                onOpenAcademyProfileSettings = if (canEditAcademyProfile) {
+                    { showAdminAcademyProfileDialog = true }
+                } else null,
                 onSwitchGoogleAccount = {
                     showSettingsSheet = false
                     onSwitchGoogleAccount()
+                }
+            )
+        }
+
+        if (showAdminAcademyProfileDialog && currentUser.isAuthenticated && currentUser.role == UserRole.ADMIN) {
+            AcademyPaymentSettingsDialog(
+                initialSettings = academySettingsState,
+                onDismiss = { showAdminAcademyProfileDialog = false },
+                onSave = { updated, onDone ->
+                    viewModel.saveAcademySettings(updated) { ok, err ->
+                        onDone(ok, err)
+                        if (ok) showAdminAcademyProfileDialog = false
+                    }
                 }
             )
         }

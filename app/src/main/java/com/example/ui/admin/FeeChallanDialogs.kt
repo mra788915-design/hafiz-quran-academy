@@ -144,13 +144,16 @@ fun BulkChallanDialog(
 @Composable
 fun SingleChallanDialog(
     students: List<Student>,
+    defaultAdmissionFee: Double = 0.0,
     onDismiss: () -> Unit,
-    onGenerate: (studentId: String, month: String, year: Int, dueDate: String, additional: Double, discount: Double) -> Unit
+    onGenerate: (studentId: String, month: String, year: Int, dueDate: String, additional: Double, discount: Double) -> Unit = { _, _, _, _, _, _ -> },
+    onGenerateWithAdmission: ((studentId: String, month: String, year: Int, dueDate: String, additional: Double, discount: Double, admissionFee: Double) -> Unit)? = null
 ) {
     var selectedStudent by remember { mutableStateOf(students.firstOrNull()) }
     var selectedMonth by remember { mutableStateOf(SimpleDateFormat("MMMM", Locale.US).format(Date())) }
     var yearStr by remember { mutableStateOf(Calendar.getInstance().get(Calendar.YEAR).toString()) }
     var dueDate by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-10", Locale.US).format(Date())) }
+    var admissionFeeStr by remember { mutableStateOf(if (defaultAdmissionFee > 0) defaultAdmissionFee.toInt().toString() else "0") }
     var additionalChargesStr by remember { mutableStateOf("0") }
     var manualDiscountStr by remember { mutableStateOf("0") }
 
@@ -221,6 +224,17 @@ fun SingleChallanDialog(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
+                OutlinedTextField(
+                    value = admissionFeeStr,
+                    onValueChange = { admissionFeeStr = it },
+                    label = { Text("Admission Fee (PKR)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = additionalChargesStr,
@@ -248,10 +262,15 @@ fun SingleChallanDialog(
                     Button(
                         onClick = {
                             val stud = selectedStudent ?: return@Button
-                            val yearVal = yearStr.toIntOrNull() ?: 2026
-                            val addVal = additionalChargesStr.toDoubleOrNull() ?: 0.0
-                            val discVal = manualDiscountStr.toDoubleOrNull() ?: 0.0
-                            onGenerate(stud.id, selectedMonth, yearVal, dueDate, addVal, discVal)
+                            val yearVal = yearStr.toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+                            val admVal = (admissionFeeStr.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+                            val addVal = (additionalChargesStr.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+                            val discVal = (manualDiscountStr.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+                            if (onGenerateWithAdmission != null) {
+                                onGenerateWithAdmission(stud.id, selectedMonth, yearVal, dueDate, addVal, discVal, admVal)
+                            } else {
+                                onGenerate(stud.id, selectedMonth, yearVal, dueDate, addVal, discVal)
+                            }
                         },
                         enabled = selectedStudent != null
                     ) {

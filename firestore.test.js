@@ -2559,6 +2559,575 @@ test("Per-Admin Custom Payment Options: each Admin customizes own academy paymen
   await assertFails(ownerDb.collection("academies").doc(secondAcademyId).get());
 });
 
+// 29. Extended Fields (Academy Settings, Student Hifaz/Branch/Photo, Quran isLessonCompleted, Challan FatherName & AdmissionFee, Holiday Types)
+test("Extended Sec 1-20 Fields: Admin & Assigned Teacher Hifaz tracking, Quran completion, Challan admissionFee, and Holiday Event types", async () => {
+  await seedAcademyFixture();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const now = new Date();
+
+  await assertSucceeds(
+    adminDb.collection("academies").doc(ACADEMY_ID).update({
+      academicSession: "2026-2027",
+      challanDueDay: 12,
+      defaultAdmissionFee: 1500,
+      challanPrefix: "HQA",
+      certificateHeaderNote: "Accredited Sanad",
+      teacherSignatureLabel: "Halaqah Ustadh",
+      languageCode: "BI",
+      updatedAt: now,
+    })
+  );
+
+  // Teacher can update student's Hifaz dates & completedParasCsv, cannot tamper monthlyFee
+  await assertSucceeds(
+    teacherDb.collection("students").doc(STUDENT_1_ID).update({
+      hifazStartDate: "2025-02-01",
+      completedParasCsv: "1,2,3,29,30",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    teacherDb.collection("students").doc(STUDENT_1_ID).update({
+      branchName: "Hijacked Branch",
+      updatedAt: now,
+    })
+  );
+
+  // Quran progress with isLessonCompleted bool
+  await assertSucceeds(
+    teacherDb.collection("quran_progress").doc("prog_comp_1").set({
+      progressId: "prog_comp_1",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      date: "2026-12-01",
+      classId: CLASS_1_ID,
+      studentId: STUDENT_1_ID,
+      studentName: "Muhammad Bilal Farooq",
+      admissionNumber: "HQA-26-0101",
+      teacherId: "tchr_1",
+      teacherName: "Qari Abdullah",
+      surahName: "Al-Baqarah",
+      surahNumber: 2,
+      juzNumber: 1,
+      sabaqAyatStart: 1,
+      sabaqAyatEnd: 10,
+      sabaqRating: "EXCELLENT",
+      sabqiSummary: "Para 30",
+      manzilSummary: "Para 29",
+      mistakesCount: 0,
+      teacherRemarks: "Completed",
+      nextTarget: "Ayat 11-20",
+      isLessonCompleted: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin creates challan with guardianName & admissionFee
+  await assertSucceeds(
+    adminDb.collection("fee_challans").doc("ch_adm_01").set({
+      challanId: "ch_adm_01",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      challanNumber: "HQA-202612-0101-01",
+      studentId: STUDENT_1_ID,
+      admissionNumber: "HQA-26-0101",
+      studentName: "Muhammad Bilal Farooq",
+      guardianName: "Farooq Ahmed",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      billingMonth: "December",
+      billingYear: 2026,
+      issueDate: "2026-12-01",
+      dueDate: "2026-12-10",
+      monthlyTuitionFee: 4500,
+      admissionFee: 1500,
+      additionalCharges: 0,
+      discountAmount: 0,
+      fsAssistanceAmount: 0,
+      previousBalance: 0,
+      totalPayable: 6000,
+      amountPaid: 0,
+      remainingBalance: 6000,
+      status: "UNPAID",
+      paymentDate: "",
+      paymentMethod: "",
+      transactionRef: "",
+      remarks: "Admission + Tuition",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(parentDb.collection("fee_challans").doc("ch_adm_01").get());
+
+  // Admin creates MEHFIL_EVENT holiday
+  await assertSucceeds(
+    adminDb.collection("holidays").doc("hol_mehfil_1").set({
+      holidayId: "hol_mehfil_1",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      date: "2026-12-12",
+      title: "Annual Mehfil-e-Milad",
+      reason: "Quran Khuwani & Naat Program",
+      holidayType: "MEHFIL_EVENT",
+      createdByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+// 30. Self-Password Rotation (Parent rotates own auth_ticket, updates vault password without reading vault, updates users/{uid}, deletes old ticket)
+test("Self-Password Rotation: Signed-in Parent rotates own password securely; cross-account rotation denied", async () => {
+  await seedAcademyFixture();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const otherParentDb = testEnv.authenticatedContext(OTHER_PARENT_UID).firestore();
+  const newParentHash = sha256Hex("p.farooq:NewSecret@786");
+  const now = new Date();
+
+  // Parent creates new auth_ticket for own accountId
+  await assertSucceeds(
+    parentDb.collection("auth_tickets").doc(newParentHash).set({
+      ticketHash: newParentHash,
+      accountId: "acc_prnt_1",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      displayName: "Farooq Ahmed",
+      role: "PARENT",
+      teacherId: "",
+      assignedClassIds: [],
+      linkedStudentIds: [STUDENT_1_ID],
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Other Parent CANNOT hijack Parent 1's vault account
+  await assertFails(
+    otherParentDb.collection("admin_vault").doc("acc_prnt_1").update({
+      password: "Hacked@123",
+      ticketHash: sha256Hex("p.farooq:Hacked@123"),
+      updatedAt: now,
+    })
+  );
+
+  // Parent updates own password + ticketHash in admin_vault (still cannot read admin_vault)
+  await assertFails(parentDb.collection("admin_vault").doc("acc_prnt_1").get());
+  await assertSucceeds(
+    parentDb.collection("admin_vault").doc("acc_prnt_1").update({
+      password: "NewSecret@786",
+      ticketHash: newParentHash,
+      updatedAt: now,
+    })
+  );
+
+  // Parent claims new ticket on users/{uid} and deletes old ticket
+  await assertSucceeds(
+    parentDb.collection("users").doc(PARENT_UID).update({
+      ticketHash: newParentHash,
+      updatedAt: new Date(),
+    })
+  );
+  await assertSucceeds(
+    parentDb.collection("auth_tickets").doc(PARENT_TICKET_HASH).delete()
+  );
+});
+
+// 31. Courses, Branches, Schedules, & Teacher Attendance
+test("Enterprise Collections: Courses, Branches, Schedules (teacher reschedule), & Teacher Attendance permissions", async () => {
+  await seedAcademyFixture();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const now = new Date();
+
+  // Courses: Admin CRUD, Teacher/Parent read-only
+  await assertSucceeds(
+    adminDb.collection("courses").doc("crs_hifz").set({
+      courseId: "crs_hifz",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      name: "Hifz-ul-Quran",
+      description: "Complete 30 Juz memorization with Tajweed",
+      durationMonths: 36,
+      courseFee: 4500,
+      assignedTeacherId: "tchr_1",
+      assignedTeacherName: "Qari Abdullah",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(parentDb.collection("courses").where("academyId", "==", ACADEMY_ID).get());
+  await assertFails(
+    teacherDb.collection("courses").doc("crs_bad").set({
+      courseId: "crs_bad",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      name: "Fake",
+      description: "",
+      durationMonths: 1,
+      courseFee: 0,
+      assignedTeacherId: "",
+      assignedTeacherName: "",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Branches: Admin CRUD, Parent read-only
+  await assertSucceeds(
+    adminDb.collection("branches").doc("br_main").set({
+      branchId: "br_main",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      name: "Main Campus",
+      code: "MAIN",
+      address: "Ali Pur Sharqi, Gujrat",
+      phone: "03707304820",
+      inChargeName: "Nazim-e-Aala",
+      isMainBranch: true,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(teacherDb.collection("branches").where("academyId", "==", ACADEMY_ID).get());
+  await assertFails(parentDb.collection("branches").doc("br_main").delete());
+
+  // Schedules: Admin CRUD, Assigned Teacher can reschedule own class, Parent read-only
+  await assertSucceeds(
+    adminDb.collection("schedules").doc("sch_1").set({
+      scheduleId: "sch_1",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      dayOfWeek: "Monday",
+      startTime: "08:00 AM",
+      endTime: "10:00 AM",
+      subjectOrHalaqah: "Sabaq & Sabqi",
+      teacherName: "Qari Abdullah",
+      teacherId: "tchr_1",
+      isRescheduled: false,
+      rescheduleNote: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    teacherDb.collection("schedules").doc("sch_1").update({
+      startTime: "08:30 AM",
+      isRescheduled: true,
+      rescheduleNote: "Winter timing",
+      updatedAt: new Date(),
+    })
+  );
+  await assertSucceeds(parentDb.collection("schedules").where("academyId", "==", ACADEMY_ID).get());
+  await assertFails(parentDb.collection("schedules").doc("sch_1").delete());
+
+  // Teacher Attendance: Admin CRUD, Teacher reads own records, Parent denied
+  await assertSucceeds(
+    adminDb.collection("teacher_attendance").doc("ta_1").set({
+      recordId: "ta_1",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      date: "2026-12-01",
+      teacherId: "tchr_1",
+      teacherName: "Qari Abdullah",
+      status: "PRESENT",
+      remarks: "Punctual",
+      markedByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    teacherDb.collection("teacher_attendance").where("teacherId", "==", "tchr_1").get()
+  );
+  await assertFails(parentDb.collection("teacher_attendance").doc("ta_1").get());
+});
+
+// 32. Digital Homework & Quran Recitation Submissions (Sec 20)
+test("Sec 20 Homework & Recitations: Teacher assigns/grades, Parent submits homework & audio recitation, cross-family denied", async () => {
+  await seedAcademyFixture();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const otherParentDb = testEnv.authenticatedContext(OTHER_PARENT_UID).firestore();
+  const now = new Date();
+
+  // Teacher assigns Digital Homework for CLASS_1_ID
+  await assertSucceeds(
+    teacherDb.collection("digital_homework").doc("hw_1").set({
+      homeworkId: "hw_1",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      title: "Memorize Surah Al-Mulk 1-10",
+      description: "Practice with Ghunnah & Qalqalah",
+      homeworkType: "Quran Sabaq",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      teacherId: "tchr_1",
+      teacherName: "Qari Abdullah",
+      dueDate: "2026-12-05",
+      assignedDate: "2026-12-01",
+      status: "ASSIGNED",
+      parentSubmitted: false,
+      parentSubmissionNote: "",
+      submittedByStudentId: "",
+      submittedByStudentName: "",
+      teacherFeedback: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Linked Parent submits homework; Other Parent cannot read or submit
+  await assertSucceeds(
+    parentDb.collection("digital_homework").doc("hw_1").update({
+      status: "SUBMITTED",
+      parentSubmitted: true,
+      parentSubmissionNote: "Bilal revised 5 times.",
+      submittedByStudentId: STUDENT_1_ID,
+      submittedByStudentName: "Muhammad Bilal Farooq",
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(otherParentDb.collection("digital_homework").doc("hw_1").get());
+
+  // Teacher grades homework
+  await assertSucceeds(
+    teacherDb.collection("digital_homework").doc("hw_1").update({
+      status: "GRADED",
+      teacherFeedback: "MashaAllah well prepared!",
+      updatedAt: new Date(),
+    })
+  );
+
+  // Parent submits Quran Recitation recording; cannot self-grade
+  await assertFails(
+    parentDb.collection("recitations").doc("rec_bad").set({
+      recitationId: "rec_bad",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      studentId: STUDENT_1_ID,
+      studentName: "Muhammad Bilal Farooq",
+      admissionNumber: "HQA-26-0101",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      surahName: "Al-Mulk",
+      juzNumber: 29,
+      ayatRange: "1-5",
+      durationSeconds: 30,
+      localAudioPath: "/data/rec_1.m4a",
+      notes: "Self graded fake",
+      status: "REVIEWED",
+      score: 10,
+      maxScore: 10,
+      rating: "EXCELLENT",
+      teacherFeedback: "",
+      reviewedByName: "",
+      submittedDate: "2026-12-01",
+      submittedAt: 1700000000000,
+      reviewedAt: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    parentDb.collection("recitations").doc("rec_1").set({
+      recitationId: "rec_1",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      studentId: STUDENT_1_ID,
+      studentName: "Muhammad Bilal Farooq",
+      admissionNumber: "HQA-26-0101",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      surahName: "Al-Mulk",
+      juzNumber: 29,
+      ayatRange: "1-5",
+      durationSeconds: 42,
+      localAudioPath: "/data/rec_1.m4a",
+      notes: "Recited cleanly",
+      status: "SUBMITTED",
+      score: 0,
+      maxScore: 10,
+      rating: "GOOD",
+      teacherFeedback: "",
+      reviewedByName: "",
+      submittedDate: "2026-12-01",
+      submittedAt: 1700000000000,
+      reviewedAt: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(otherParentDb.collection("recitations").doc("rec_1").get());
+
+  // Teacher reviews recitation
+  await assertSucceeds(
+    teacherDb.collection("recitations").doc("rec_1").update({
+      status: "REVIEWED",
+      score: 9.5,
+      rating: "EXCELLENT",
+      teacherFeedback: "Beautiful Tajweed",
+      reviewedByName: "Qari Abdullah",
+      reviewedAt: 1700000500000,
+      updatedAt: new Date(),
+    })
+  );
+  await assertSucceeds(adminDb.collection("recitations").doc("rec_1").delete());
+});
+
+// 33. Security Activity Logs
+test("Activity Logs: Enrolled users create own actor log; Admin reads/lists/cleans up; Non-Admin read/update denied", async () => {
+  await seedAcademyFixture();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const now = new Date();
+
+  await assertSucceeds(
+    teacherDb.collection("activity_logs").doc("log_t_1").set({
+      logId: "log_t_1",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      actorUid: TEACHER_UID,
+      actorName: "Qari Abdullah",
+      actorRole: "TEACHER",
+      actionType: "HOMEWORK_ASSIGNED",
+      targetEntity: "hw_1",
+      details: "Assigned Surah Al-Mulk",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Teacher/Parent cannot spoof role or list audit logs
+  await assertFails(
+    parentDb.collection("activity_logs").doc("log_bad").set({
+      logId: "log_bad",
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      actorUid: PARENT_UID,
+      actorName: "Spoof",
+      actorRole: "ADMIN",
+      actionType: "DELETE",
+      targetEntity: "all",
+      details: "Bad",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(teacherDb.collection("activity_logs").doc("log_t_1").get());
+  await assertFails(parentDb.collection("activity_logs").where("adminUid", "==", ADMIN_UID).get());
+
+  // Admin can list, get, and delete
+  await assertSucceeds(adminDb.collection("activity_logs").where("adminUid", "==", ADMIN_UID).get());
+  await assertSucceeds(adminDb.collection("activity_logs").doc("log_t_1").delete());
+});
+
+// 34. One-Time Daily Student 5-Namaz Check-Ins (Parent marks once; immutable; Teacher/Admin reports; Admin cleanup)
+test("One-Time Student Namaz Check-In: Parent marks Fajr once & locks; update/overwrite/delete denied; Teacher & Admin read reports", async () => {
+  await seedAcademyFixture();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const otherParentDb = testEnv.authenticatedContext(OTHER_PARENT_UID).firestore();
+  const now = new Date();
+  const docId = `spc_${STUDENT_1_ID}_2026-12-04_FAJR`;
+
+  // Parent marks Fajr once for linked student -> SUCCEEDS
+  await assertSucceeds(
+    parentDb.collection("student_prayer_checkins").doc(docId).set({
+      checkInId: docId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      studentId: STUDENT_1_ID,
+      studentName: "Muhammad Bilal Farooq",
+      admissionNumber: "HQA-26-0101",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      date: "2026-12-04",
+      prayerKey: "FAJR",
+      status: "PRAYED",
+      markedByUid: PARENT_UID,
+      markedByName: "Farooq Ahmed",
+      timestamp: 1700000100000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Parent CANNOT modify or overwrite locked entry once marked
+  await assertFails(
+    parentDb.collection("student_prayer_checkins").doc(docId).update({
+      prayerKey: "DHUHR",
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(
+    parentDb.collection("student_prayer_checkins").doc(docId).set({
+      checkInId: docId,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      studentId: STUDENT_1_ID,
+      studentName: "Muhammad Bilal Farooq",
+      admissionNumber: "HQA-26-0101",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      date: "2026-12-04",
+      prayerKey: "FAJR",
+      status: "PRAYED",
+      markedByUid: PARENT_UID,
+      markedByName: "Farooq Ahmed",
+      timestamp: 1700000200000,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(parentDb.collection("student_prayer_checkins").doc(docId).delete());
+
+  // Cross-family Parent CANNOT mark or read Student 1's Namaz check-in
+  await assertFails(
+    otherParentDb.collection("student_prayer_checkins").doc(`spc_${STUDENT_1_ID}_2026-12-04_DHUHR`).set({
+      checkInId: `spc_${STUDENT_1_ID}_2026-12-04_DHUHR`,
+      academyId: ACADEMY_ID,
+      adminUid: ADMIN_UID,
+      studentId: STUDENT_1_ID,
+      studentName: "Muhammad Bilal Farooq",
+      admissionNumber: "HQA-26-0101",
+      classId: CLASS_1_ID,
+      className: "Hifz Halaqah 1",
+      date: "2026-12-04",
+      prayerKey: "DHUHR",
+      status: "PRAYED",
+      markedByUid: OTHER_PARENT_UID,
+      markedByName: "Intruder",
+      timestamp: 1700000300000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(otherParentDb.collection("student_prayer_checkins").doc(docId).get());
+
+  // Linked Parent, Assigned Teacher, and Admin read report collections
+  await assertSucceeds(parentDb.collection("student_prayer_checkins").where("studentId", "==", STUDENT_1_ID).get());
+  await assertSucceeds(teacherDb.collection("student_prayer_checkins").where("classId", "==", CLASS_1_ID).get());
+  await assertSucceeds(adminDb.collection("student_prayer_checkins").where("adminUid", "==", ADMIN_UID).get());
+
+  // Admin cleanup on student withdrawal succeeds
+  await assertSucceeds(adminDb.collection("student_prayer_checkins").doc(docId).delete());
+});
+
+
+
 
 
 

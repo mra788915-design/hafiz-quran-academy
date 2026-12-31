@@ -182,9 +182,9 @@ private class IslamicGameSoundPlayer {
 
 @Composable
 fun IslamicGamesScreen(
-    selectedChild: Student?,
-    viewModel: AcademyViewModel,
-    onOpenExamPortal: () -> Unit,
+    selectedChild: Student? = null,
+    viewModel: AcademyViewModel? = null,
+    onOpenExamPortal: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -276,7 +276,11 @@ fun IslamicGamesScreen(
                                             color = GoldChampagne.copy(alpha = 0.22f)
                                         ) {
                                             Text(
-                                                text = "صرف والدین پورٹل • اسلامی تعلیمی کھیل",
+                                                text = if (selectedChild != null) {
+                                                    "صرف والدین پورٹل • اسلامی تعلیمی کھیل"
+                                                } else {
+                                                    "قرآن اکیڈمی • اسلامی تعلیمی کھیل"
+                                                },
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontFamily = JameelNooriNastaleeqFontFamily,
                                                     fontSize = 13.5.sp,
@@ -542,7 +546,7 @@ fun IslamicGamesScreen(
 
                     val uploadScoreHandler: (Int, Int) -> Unit = { correct, total ->
                         val child = selectedChild
-                        if (child != null) {
+                        if (child != null && viewModel != null) {
                             viewModel.submitAiQuizResult(
                                 studentId = child.id,
                                 topic = currentGame.linkedTopic,
@@ -803,7 +807,8 @@ private fun HuroofMemoryGame(
                                             text = card.label,
                                             fontFamily = if (card.isArabic) QuranArabicFontFamily else JameelNooriNastaleeqFontFamily,
                                             fontSize = if (card.isArabic) 34.sp else 20.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            fontWeight = if (card.isArabic) FontWeight.Normal else FontWeight.Bold,
+                                            letterSpacing = if (card.isArabic) 0.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                                             color = if (card.isMatched) adaptiveSuccessFg(isDark) else adaptiveWarningFg(isDark),
                                             textAlign = TextAlign.Center
                                         )
@@ -1157,7 +1162,10 @@ private fun AyahKalimaBuilderGame(
                                         Text(
                                             text = currentRound.arabicWords.take(placedCount).joinToString("  "),
                                             fontFamily = QuranArabicFontFamily,
+                                            fontWeight = FontWeight.Normal,
+                                            letterSpacing = 0.sp,
                                             fontSize = 28.sp,
+                                            lineHeight = 46.sp,
                                             color = MaterialTheme.colorScheme.primary,
                                             textAlign = TextAlign.Center
                                         )
@@ -1211,6 +1219,8 @@ private fun AyahKalimaBuilderGame(
                                 Text(
                                     text = word,
                                     fontFamily = QuranArabicFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    letterSpacing = 0.sp,
                                     fontSize = 26.sp,
                                     color = if (isUsed) adaptiveSuccessFg(isDark) else MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)

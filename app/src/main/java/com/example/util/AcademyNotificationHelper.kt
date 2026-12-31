@@ -83,12 +83,13 @@ object AcademyNotificationHelper {
             pendingFlags
         )
 
+        val largeLogo = getRoundedLogoLargeIcon(context)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_academy)
             .setContentTitle(notification.title)
             .setContentText(notification.message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(notification.message))
-            .setSubText(notification.category.displayLabel)
+            .setSubText("Hafiz Quran Academy • ${notification.category.displayLabel}")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -98,10 +99,43 @@ object AcademyNotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
+        if (largeLogo != null) {
+            builder.setLargeIcon(largeLogo)
+        }
+
         runCatching {
             NotificationManagerCompat.from(context)
                 .notify(notification.id.hashCode(), builder.build())
         }
+    }
+
+    @Volatile
+    private var cachedRoundedLogo: android.graphics.Bitmap? = null
+
+    /**
+     * Generates a crisp rounded-square app logo bitmap (matching the modern notification card look
+     * with a clean app badge on the left of every notification).
+     */
+    fun getRoundedLogoLargeIcon(context: Context): android.graphics.Bitmap? {
+        cachedRoundedLogo?.takeIf { !it.isRecycled }?.let { return it }
+        return runCatching {
+            val sizePx = (context.resources.displayMetrics.density * 48f).toInt().coerceIn(96, 192)
+            val raw = android.graphics.BitmapFactory.decodeResource(
+                context.resources,
+                R.drawable.hafiz_academy_logo
+            ) ?: return null
+            val scaled = android.graphics.Bitmap.createScaledBitmap(raw, sizePx, sizePx, true)
+            val output = android.graphics.Bitmap.createBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(output)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            val rect = android.graphics.RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
+            val radius = sizePx * 0.22f
+            canvas.drawRoundRect(rect, radius, radius, paint)
+            paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
+            canvas.drawBitmap(scaled, 0f, 0f, paint)
+            cachedRoundedLogo = output
+            output
+        }.getOrNull()
     }
 
     fun scheduleBackgroundNotificationSync(context: Context) {

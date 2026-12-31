@@ -58,7 +58,7 @@ object ExamReportPdfGenerator {
         context: Context,
         student: Student,
         marks: List<ExamMarkRecord>,
-        filterTitle: String = "All Tests, Mid & Final Exams",
+        filterTitle: String = "All Quizzes, Mid & Final Exams",
         settings: AcademySettings = AcademySettings()
     ): File {
         val outputDir = File(context.cacheDir, "reports").apply { if (!exists()) mkdirs() }
@@ -85,7 +85,7 @@ object ExamReportPdfGenerator {
         context: Context,
         student: Student,
         marks: List<ExamMarkRecord>,
-        filterTitle: String = "All Tests, Mid & Final Exams",
+        filterTitle: String = "All Quizzes, Mid & Final Exams",
         settings: AcademySettings = AcademySettings()
     ) {
         val activity = context.findActivity()
@@ -162,7 +162,7 @@ object ExamReportPdfGenerator {
         context: Context,
         student: Student,
         marks: List<ExamMarkRecord>,
-        filterTitle: String = "All Tests, Mid & Final Exams",
+        filterTitle: String = "All Quizzes, Mid & Final Exams",
         settings: AcademySettings = AcademySettings()
     ) {
         try {

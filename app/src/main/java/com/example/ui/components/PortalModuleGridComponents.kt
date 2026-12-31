@@ -37,7 +37,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.AmberPromoStart
+import com.example.ui.theme.DeepTealCard
+import com.example.ui.theme.DeepTealHeroEnd
+import com.example.ui.theme.DeepTealHeroStart
+import com.example.ui.theme.DeepTealMuted
 import com.example.ui.theme.GoldChampagne
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.formatBilingualUrduText
 
 /**
  * Clean modern welcome banner inspired by bright academic dashboard cards:
@@ -48,7 +55,15 @@ fun PortalWelcomeBanner(
     greetingName: String,
     contextPillLabel: String,
     subtitle: String,
-    gradientColors: List<Color> = listOf(Color(0xFF1D4ED8), Color(0xFF2563EB), Color(0xFF0F766E)),
+    gradientColors: List<Color> = if (com.example.ui.theme.LocalIsDarkTheme.current) {
+        listOf(DeepTealHeroStart, DeepTealHeroEnd, Color(0xFF136F6B))
+    } else {
+        listOf(
+            com.example.ui.theme.LightEmeraldHeroStart,
+            com.example.ui.theme.LightEmeraldHeroEnd,
+            com.example.ui.theme.LightEmeraldHeroAccent
+        )
+    },
     onContextPillClick: (() -> Unit)? = null,
     contextPillTag: String? = null,
     trailingActionContent: (@Composable () -> Unit)? = null,
@@ -56,9 +71,9 @@ fun PortalWelcomeBanner(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        shadowElevation = 5.dp,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+        shape = RoundedCornerShape(26.dp),
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, GoldChampagne.copy(alpha = 0.25f))
     ) {
         Box(
             modifier = Modifier
@@ -70,19 +85,19 @@ fun PortalWelcomeBanner(
                 val w = size.width
                 val h = size.height
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.09f),
-                    radius = h * 0.72f,
-                    center = Offset(w * 0.92f, h * 0.22f)
+                    color = AmberPromoStart.copy(alpha = 0.14f),
+                    radius = h * 0.78f,
+                    center = Offset(w * 0.94f, h * 0.18f)
                 )
                 drawCircle(
-                    color = GoldChampagne.copy(alpha = 0.24f),
-                    radius = 16.dp.toPx(),
-                    center = Offset(w * 0.74f, h * 0.28f)
+                    color = GoldChampagne.copy(alpha = 0.22f),
+                    radius = 18.dp.toPx(),
+                    center = Offset(w * 0.74f, h * 0.26f)
                 )
                 drawCircle(
-                    color = Color(0xFFFDE68A).copy(alpha = 0.85f),
-                    radius = 9.dp.toPx(),
-                    center = Offset(w * 0.80f, h * 0.76f)
+                    color = AmberPromoStart.copy(alpha = 0.85f),
+                    radius = 8.dp.toPx(),
+                    center = Offset(w * 0.79f, h * 0.78f)
                 )
                 // Mini stylized open Mushaf / tablet motif
                 val cardTopLeft = Offset(w * 0.79f, h * 0.28f)
@@ -109,6 +124,19 @@ fun PortalWelcomeBanner(
                 }
                 drawPath(arcPath, color = Color.White.copy(alpha = 0.85f), style = Stroke(width = 1.5.dp.toPx()))
             }
+
+            // Ultra-lightweight diagonal gold specular sheen
+            PremiumShimmerSheenOverlay(
+                tint = GoldChampagne,
+                maxAlpha = 0.10f,
+                durationMillis = 4400,
+                modifier = Modifier.matchParentSize()
+            )
+            PremiumGoldAccentRule(
+                height = 1.6.dp,
+                alpha = 0.6f,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
 
             Column(
                 modifier = Modifier
@@ -203,39 +231,29 @@ fun PortalMenuGridCard(
     badgeText: String? = null,
     showLiveDot: Boolean = false
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "grid_card_press"
-    )
-
+    val isDark = LocalIsDarkTheme.current
     Surface(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(color = accentColor),
+            .clip(RoundedCornerShape(22.dp))
+            .premiumBounceClickable(
+                pressedScale = 0.95f,
+                haptic = true,
+                rippleColor = accentColor,
                 onClick = onClick
             ),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        shadowElevation = 2.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        shape = RoundedCornerShape(22.dp),
+        color = if (isDark) DeepTealCard else Color.White,
+        tonalElevation = 2.dp,
+        shadowElevation = if (isDark) 3.dp else 4.dp,
+        border = BorderStroke(
+            1.1.dp,
+            if (isDark) accentColor.copy(alpha = 0.28f) else accentColor.copy(alpha = 0.18f)
+        )
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 16.dp)
+                .padding(horizontal = 12.dp, vertical = 15.dp)
         ) {
             if (showLiveDot || !badgeText.isNullOrBlank()) {
                 Row(
@@ -249,7 +267,8 @@ fun PortalMenuGridCard(
                     if (!badgeText.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = accentColor.copy(alpha = 0.14f)
+                            color = accentColor.copy(alpha = 0.15f),
+                            border = BorderStroke(0.7.dp, accentColor.copy(alpha = 0.35f))
                         ) {
                             Text(
                                 text = badgeText,
@@ -271,20 +290,34 @@ fun PortalMenuGridCard(
                 verticalArrangement = Arrangement.Center
             ) {
                 Spacer(modifier = Modifier.height(4.dp))
-                // Outer Soft Pastel Halo Ring
+                // Dual-layer glowing radial halo ring
                 Box(
                     modifier = Modifier
-                        .size(66.dp)
+                        .size(68.dp)
                         .clip(CircleShape)
-                        .background(accentColor.copy(alpha = 0.14f)),
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    accentColor.copy(alpha = 0.28f),
+                                    accentColor.copy(alpha = 0.08f)
+                                )
+                            )
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    // Inner Vibrant Solid Icon Circle
+                    // Inner Vibrant Solid Icon Circle with subtle specular highlight
                     Box(
                         modifier = Modifier
                             .size(50.dp)
                             .clip(CircleShape)
-                            .background(accentColor),
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = 0.92f),
+                                        accentColor
+                                    )
+                                )
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -318,6 +351,14 @@ fun PortalMenuGridCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .width(28.dp)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(accentColor.copy(alpha = 0.65f))
+                )
             }
         }
     }
@@ -335,49 +376,82 @@ fun PortalSubScreenBackBar(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        shadowElevation = 2.dp
+        color = Color.Transparent,
+        shape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp),
+        shadowElevation = 5.dp
     ) {
-        Column {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        if (com.example.ui.theme.LocalIsDarkTheme.current) {
+                            listOf(DeepTealHeroStart, DeepTealHeroEnd, Color(0xFF136F6B))
+                        } else {
+                            listOf(
+                                com.example.ui.theme.LightEmeraldHeroStart,
+                                com.example.ui.theme.LightEmeraldHeroEnd,
+                                com.example.ui.theme.LightEmeraldHeroAccent
+                            )
+                        }
+                    )
+                )
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 IconButton(
                     onClick = onBack,
                     modifier = Modifier
-                        .size(44.dp)
+                        .minimumInteractiveComponentSize()
                         .testTag("portal_subscreen_back_btn")
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back to Portal Home",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to Portal Home",
+                            tint = GoldChampagne,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        text = formatBilingualUrduText(title, urduSizeMultiplier = 1.22f),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 26.sp
+                        ),
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (!subtitle.isNullOrBlank()) {
                         Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = formatBilingualUrduText(subtitle, urduSizeMultiplier = 1.14f),
+                            style = MaterialTheme.typography.labelSmall.copy(lineHeight = 19.sp),
+                            color = GoldChampagne.copy(alpha = 0.9f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            PremiumGoldAccentRule(
+                height = 1.5.dp,
+                alpha = 0.55f,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontLoadingStrategy
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
@@ -29,9 +30,9 @@ val PlusJakartaFontFamily = FontFamily(
 )
 
 val JameelNooriNastaleeqFontFamily = FontFamily(
-    Font(R.font.jameel_noori_nastaleeq, FontWeight.Normal),
-    Font(R.font.jameel_noori_nastaleeq, FontWeight.SemiBold),
-    Font(R.font.jameel_noori_nastaleeq, FontWeight.Bold)
+    Font(R.font.jameel_noori_nastaleeq, FontWeight.Normal, loadingStrategy = FontLoadingStrategy.Async),
+    Font(R.font.jameel_noori_nastaleeq, FontWeight.SemiBold, loadingStrategy = FontLoadingStrategy.Async),
+    Font(R.font.jameel_noori_nastaleeq, FontWeight.Bold, loadingStrategy = FontLoadingStrategy.Async)
 )
 
 val QuranArabicFontFamily = FontFamily(
@@ -77,12 +78,13 @@ fun String.containsUrduOrArabicScript(): Boolean =
     }
 
 /**
- * Renders Urdu script segments in Jameel Noori Nastaleeq while preserving Outfit/Plus Jakarta Sans
+ * Renders Urdu script segments in Bold Jameel Noori Nastaleeq while preserving Outfit/Plus Jakarta Sans
  * for adjacent English text, bullets, and numbers.
  */
 fun formatBilingualUrduText(
     text: String,
-    urduSizeMultiplier: Float = 1.18f
+    urduSizeMultiplier: Float = 1.22f,
+    urduFontWeight: FontWeight = FontWeight.Bold
 ): AnnotatedString {
     if (!text.containsUrduOrArabicScript()) return AnnotatedString(text)
     return buildAnnotatedString {
@@ -94,6 +96,7 @@ fun formatBilingualUrduText(
             withStyle(
                 SpanStyle(
                     fontFamily = JameelNooriNastaleeqFontFamily,
+                    fontWeight = urduFontWeight,
                     fontSize = if (urduSizeMultiplier != 1f) urduSizeMultiplier.em else TextUnit.Unspecified
                 )
             ) {
@@ -106,6 +109,27 @@ fun formatBilingualUrduText(
         }
     }
 }
+
+fun urduBoldHeadingStyle(
+    fontSizeSp: Float = 20f,
+    lineHeightSp: Float = fontSizeSp * 1.5f
+): TextStyle = TextStyle(
+    fontFamily = JameelNooriNastaleeqFontFamily,
+    fontWeight = FontWeight.Bold,
+    fontSize = fontSizeSp.sp,
+    lineHeight = lineHeightSp.sp
+)
+
+fun quranUthmaniArabicStyle(
+    fontSizeSp: Float = 24f,
+    lineHeightSp: Float = fontSizeSp * 1.88f
+): TextStyle = TextStyle(
+    fontFamily = QuranArabicFontFamily,
+    fontWeight = FontWeight.Normal,
+    fontSize = fontSizeSp.sp,
+    lineHeight = lineHeightSp.sp,
+    letterSpacing = 0.sp
+)
 
 val Typography = Typography(
     displayLarge = TextStyle(

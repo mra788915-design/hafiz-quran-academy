@@ -362,8 +362,8 @@ fun ParentOnlineClassesView(
         if (liveSession != null) {
             PremiumGradientHeroCard(
                 cornerRadius = 20.dp,
-                gradientColors = listOf(Color(0xFF064E3B), Color(0xFF047857), Color(0xFF0D9488)),
-                borderColor = Color(0xFF34D399)
+                gradientColors = listOf(Color(0xFF073234), Color(0xFF0F5655), Color(0xFF136F6B)),
+                borderColor = Color(0xFFFDE68A)
             ) {
                 Column {
                     Row(
@@ -1060,13 +1060,8 @@ fun CreateOrEditOnlineClassDialog(
 }
 
 private fun launchMeetingLink(context: Context, rawUrl: String) {
-    val normalized = if (rawUrl.startsWith("http://", ignoreCase = true) ||
-        rawUrl.startsWith("https://", ignoreCase = true)
-    ) {
-        rawUrl.trim()
-    } else {
-        "https://${rawUrl.trim()}"
-    }
+    val cleaned = rawUrl.trim().replace(Regex("^[a-zA-Z]+://"), "")
+    val normalized = "https://$cleaned"
     runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

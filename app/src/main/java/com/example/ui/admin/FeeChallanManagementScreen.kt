@@ -1,7 +1,9 @@
 package com.example.ui.admin
 
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -359,8 +361,13 @@ fun FeeChallanManagementScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(filteredChallans, key = { it.id }) { challan ->
+                            val studentPhone = remember(students, challan.studentId) {
+                                students.firstOrNull { it.id == challan.studentId }?.contactNumber.orEmpty()
+                            }
                             ChallanCardItem(
                                 challan = challan,
+                                guardianPhone = studentPhone,
+                                academyName = settings.academyName,
                                 onQrClick = { challanForQrModal = challan },
                                 onPayClick = { challanToPay = challan },
                                 onPdfClick = {
@@ -393,6 +400,16 @@ fun FeeChallanManagementScreen(
                         items(filteredPayments, key = { it.id }) { payment ->
                             PaymentReceiptCardItem(
                                 payment = payment,
+                                onPrintReceiptClick = {
+                                    val linkedChallan = challans.firstOrNull { it.id == payment.challanId }
+                                    val file = ChallanPdfGenerator.generatePaymentReceiptPdf(
+                                        context = context,
+                                        payment = payment,
+                                        challan = linkedChallan,
+                                        settings = settings
+                                    )
+                                    ChallanPdfGenerator.printOrOpenPdf(context, file)
+                                },
                                 onEditClick = { editingPayment = payment },
                                 onDeleteClick = { deletingPayment = payment }
                             )
@@ -429,9 +446,18 @@ fun FeeChallanManagementScreen(
     if (showSingleDialog) {
         SingleChallanDialog(
             students = students,
+            defaultAdmissionFee = settings.defaultAdmissionFee,
             onDismiss = { showSingleDialog = false },
-            onGenerate = { studentId, month, year, dueDate, additional, discount ->
-                viewModel.generateChallan(studentId, month, year, dueDate, additional, discount) {
+            onGenerateWithAdmission = { studentId, month, year, dueDate, additional, discount, admissionFee ->
+                viewModel.generateChallan(
+                    studentId = studentId,
+                    billingMonth = month,
+                    billingYear = year,
+                    dueDate = dueDate,
+                    additionalCharges = additional,
+                    manualDiscount = discount,
+                    admissionFee = admissionFee
+                ) {
                     showSingleDialog = false
                 }
             }
@@ -554,12 +580,15 @@ fun FeeChallanManagementScreen(
 @Composable
 fun ChallanCardItem(
     challan: FeeChallan,
+    guardianPhone: String = "",
+    academyName: String = "Hafiz Quran Academy",
     onQrClick: () -> Unit,
     onPayClick: () -> Unit,
     onPdfClick: () -> Unit,
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
+    val context = LocalContext.current
     val formatter = remember { NumberFormat.getNumberInstance(Locale.US) }
 
     Card(
@@ -578,6 +607,13 @@ fun ChallanCardItem(
                         text = challan.studentName,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                     )
+                    if (challan.guardianName.isNotBlank()) {
+                        Text(
+                            text = "Father: ${challan.guardianName}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Text(
                         text = "Roll No: ${challan.admissionNumber} • #${challan.challanNumber} • ${challan.billingMonth} ${challan.billingYear}",
                         style = MaterialTheme.typography.bodySmall,
@@ -600,6 +636,13 @@ fun ChallanCardItem(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Due Date: ${challan.dueDate}", style = MaterialTheme.typography.bodySmall, color = dueInk)
+                    if (challan.admissionFee > 0) {
+                        Text(
+                            "Adm Fee: Rs. ${formatter.format(challan.admissionFee)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (challan.fsAssistanceAmount > 0) {
                         Text(
                             "FS Sabilillah: -Rs. ${formatter.format(challan.fsAssistanceAmount)}",
@@ -662,6 +705,41 @@ fun ChallanCardItem(
                             tint = Color(0xFFDC2626)
                         )
                     }
+                    IconButton(
+                        onClick = {
+                            val cleanDigits = guardianPhone.filter { it.isDigit() }
+                            val waPhone = when {
+                                cleanDigits.startsWith("03") && cleanDigits.length >= 11 -> "92" + cleanDigits.drop(1)
+                                cleanDigits.isNotBlank() -> cleanDigits
+                                else -> ""
+                            }
+                            val msg = buildString {
+                                append("Assalam-o-Alaikum, Fee Reminder from $academyName.\n")
+                                append("Student: ${challan.studentName} (Roll No: ${challan.admissionNumber})\n")
+                                if (challan.guardianName.isNotBlank()) append("Father: ${challan.guardianName}\n")
+                                append("Challan #${challan.challanNumber} (${challan.billingMonth} ${challan.billingYear})\n")
+                                append("Remaining Due: Rs. ${formatter.format(challan.remainingBalance)} • Due Date: ${challan.dueDate}.\n")
+                                append("JazakAllah Khair.")
+                            }
+                            val url = if (waPhone.isNotBlank()) {
+                                "https://wa.me/$waPhone?text=${Uri.encode(msg)}"
+                            } else {
+                                "https://wa.me/?text=${Uri.encode(msg)}"
+                            }
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }.onFailure {
+                                Toast.makeText(context, "Unable to open WhatsApp", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.testTag("whatsapp_challan_${challan.id}")
+                    ) {
+                        Icon(
+                            Icons.Default.Share,
+                            contentDescription = "WhatsApp Fee Reminder",
+                            tint = Color(0xFF16A34A)
+                        )
+                    }
                 }
 
                 Row(
@@ -708,6 +786,7 @@ fun ChallanCardItem(
 @Composable
 fun PaymentReceiptCardItem(
     payment: FeePayment,
+    onPrintReceiptClick: (() -> Unit)? = null,
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -758,6 +837,19 @@ fun PaymentReceiptCardItem(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
             ) {
+                if (onPrintReceiptClick != null) {
+                    OutlinedButton(
+                        onClick = onPrintReceiptClick,
+                        modifier = Modifier
+                            .height(34.dp)
+                            .testTag("print_receipt_${payment.id}"),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = "Receipt PDF", modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Receipt PDF", fontSize = 11.sp)
+                    }
+                }
                 OutlinedButton(
                     onClick = onEditClick,
                     modifier = Modifier
